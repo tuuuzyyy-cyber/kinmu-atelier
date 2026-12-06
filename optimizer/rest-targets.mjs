@@ -1,5 +1,16 @@
 export const restKinds=['廃休','買上'];
 
+export function periodRestLimits(days,holidays){
+ const limits={'廃休':0,'買上':0};
+ for(const day of days){
+  if(holidays.includes(day))continue;
+  const weekday=new Date(day*86400000).getUTCDay();
+  if(weekday===0)limits.廃休++;
+  if(weekday===6)limits.買上++;
+ }
+ return limits;
+}
+
 export function targetIssue(cfg){
  for(const kind of restKinds){
   const goal=cfg.restTargets?.[kind];

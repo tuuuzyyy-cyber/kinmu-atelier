@@ -1,17 +1,27 @@
 'use client';
+import {useGuidePopup} from './use-guide-popup';
 
-import {useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {dateFromDay,isoDay} from '../lib/roster-dates';
 import {FLEX_REST,scheduleCellTone,supportTargetFor} from '../public/roster-rules.mjs';
 import type {Roster} from '../lib/roster-types';
 import TableViewport from './table-viewport';
 import {isStaffRest,staffingDay,type Config} from './staffing-input-rules';
 
-export default function UnifiedInputTable({cfg,days,disabled,roster,initialDay,onStaff,onDay}:{
+export default function UnifiedInputTable({cfg,days,disabled,roster,initialDay,guide,onStaff,onDay}:{
  cfg:Config; days:number[]; disabled:boolean; roster?:Roster; initialDay?:number;
+ guide?:{index:number;onNext:()=>void;onPass:()=>void};
  onStaff:(person:number,day:number)=>void; onDay:(day:number)=>void;
 }){
  const [week,setWeek]=useState(()=>initialDay===undefined?0:Math.floor(days.indexOf(initialDay)/7)+1);
+ const {popupRef,popupClass,positionPopup,inDock}=useGuidePopup();
+ const target=useRef<HTMLButtonElement>(null);
+ const guideIndex=guide?.index;
+ useEffect(()=>{
+  if(guideIndex===undefined||!target.current)return;
+  target.current.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+  positionPopup(target.current);
+ },[guideIndex,week,positionPopup]);
  const weeks=Math.ceil(days.length/7);
  const dates=days.flatMap((day,j)=>{
   if(week>0&&week<=weeks&&Math.floor(j/7)!==week-1)return [];
@@ -26,6 +36,13 @@ export default function UnifiedInputTable({cfg,days,disabled,roster,initialDay,o
   <div className="unified-table-controls"><label>表示期間 <select aria-label="希望休・固定勤の表示期間" value={week<=weeks?week:0} onChange={e=>setWeek(Number(e.target.value))}>
    <option value={0}>全期間</option>{Array.from({length:weeks},(_,i)=><option value={i+1} key={i}>第{i+1}週</option>)}
   </select></label></div>
+  {guide&&inDock(<aside ref={popupRef} className={popupClass} aria-label="希望休・固定勤のボタン案内">
+   <div aria-live="polite"><strong>{guide.index===0?'日付ボタン':'職員のマス'}</strong>
+   <p id="hope-guide-explanation">{guide.index===0?'日付を押すと、その日の増員を登録できます。':'職員名と日付が交わるマスを押すと、その人の希望休・固定勤・廃休・買上を指定できます。'}</p></div>
+   <div className="guide-actions"><button type="button" className="button primary" disabled={disabled||!dates.length} onClick={()=>guide.index===0?onDay(dates[0].day):onStaff(0,dates[0].day)}>開いて説明を見る</button>
+   <button type="button" className="button secondary" onClick={guide.onNext}>{guide.index===0&&cfg.staff.length?'次のボタンへ':'勤務表の作成へ'}</button>
+   <button type="button" className="button secondary" onClick={guide.onPass}>この手順をパス</button></div>
+  </aside>)}
   <TableViewport title="希望休・固定勤">
    <table className="hope-table unified-hope-table">
     <thead><tr><th scope="col" className="staff-col">職員名</th>{dates.map(({day,date,weekday,holiday,excluded,vacancy,extras,support,locks,rows,fixedByPerson})=>{
@@ -46,7 +63,7 @@ export default function UnifiedInputTable({cfg,days,disabled,roster,initialDay,o
      ].filter((item):item is string=>typeof item==='string');
      const details=status.map(item=>item===excludedLabel?'欠区 '+excludedNames.join('・'):item).join('、')+(vacancyDuties.length?'（欠員の担当区：'+vacancyDuties.join('・')+'）':'');
      return <th key={day} scope="col" className={holiday||weekday===0?'date-red-col':''}>
-      <button className="unified-date" type="button" aria-haspopup="dialog" aria-label={isoDay(day)+'の増員設定'}
+      <button ref={guideIndex===0&&day===dates[0].day?target:undefined} aria-describedby={guideIndex===0&&day===dates[0].day?'hope-guide-explanation':undefined} className={'unified-date'+(guideIndex===0&&day===dates[0].day?' guide-field-active':'')} type="button" aria-haspopup="dialog" aria-label={isoDay(day)+'の増員設定'}
        title={details||undefined} disabled={disabled} onClick={()=>onDay(day)}>
        <time dateTime={isoDay(day)}>{date.getUTCMonth()+1}/{date.getUTCDate()}</time>
        <span className="unified-date-action">{holiday?'祝':'日月火水木金土'[weekday]} <b aria-hidden="true">増員</b></span>
@@ -77,7 +94,7 @@ export default function UnifiedInputTable({cfg,days,disabled,roster,initialDay,o
       const tone=scheduleCellTone(saved,!!restEntry,!!entry);
       const label=staff.name+' '+isoDay(day)+' '+(restEntry?restEntry.kind+(shown?' '+shown:' 担当区は自動'):shown)+(issue?' 要確認':'')+(lock?' 表固定':'');
       return <td key={day} className={'hope-cell '+(holiday||weekday===0?'date-red-col':'')}>
-       <button type="button" className={'hope-input unified-hope-cell '+tone+(showFlexLabel?' hope-flex-label':'')+(issue?' unified-conflict':'')}
+       <button ref={guideIndex===1&&p===0&&day===dates[0].day?target:undefined} aria-describedby={guideIndex===1&&p===0&&day===dates[0].day?'hope-guide-explanation':undefined} type="button" className={(guideIndex===1&&p===0&&day===dates[0].day?'guide-field-active ':'')+'hope-input unified-hope-cell '+tone+(showFlexLabel?' hope-flex-label':'')+(issue?' unified-conflict':'')}
         aria-label={label} aria-haspopup="dialog" title={issue?'設定の重なりを確認':undefined}
         disabled={disabled} onClick={()=>onStaff(p,day)}>
         {restEntry?<><span>{restEntry.kind}</span><span>{shown||'自動'}</span></>:showFlexLabel?<span>{shown}</span>:shown}

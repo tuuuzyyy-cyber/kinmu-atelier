@@ -69,21 +69,21 @@ export default function StaffInputDialog({cfg,person,day,roster,verifiedRoster,o
  }}>
   <h2>{title}</h2>
   <p>{staff.name}さん · {isoDay(day).replaceAll('-','/')}</p>
-  {locked&&<p className="info-box">勤務表を固定した日です。編集するには勤務表で固定を解除してください。</p>}
-  <label>入力の種類<select value={mode} disabled={disabled||locked} onChange={e=>modeChange(e.target.value as typeof mode)}>
+  {locked&&<p data-dialog-hint="固定中の日です。内容を変更するには勤務表で日の固定を解除してください。" className="info-box">勤務表を固定した日です。編集するには勤務表で固定を解除してください。</p>}
+  <label>入力の種類<select data-dialog-hint="この職員に登録する内容を「希望休・固定勤」「廃休」「買上」から選びます。" value={mode} disabled={disabled||locked} onChange={e=>modeChange(e.target.value as typeof mode)}>
    <option value="hope">希望休・固定勤</option><option disabled={saturday}>廃休</option><option disabled={noBuyout}>買上</option>
   </select></label>
-  {mode==='hope'?<label>休み・固定勤務<select value={hope} disabled={disabled||locked} onChange={e=>setHope(e.target.value)}>
+  {mode==='hope'?<label>休み・固定勤務<select data-dialog-hint="希望する休みや固定する担務を選びます。「自動配置（指定なし）」で希望の指定を外せます。" value={hope} disabled={disabled||locked} onChange={e=>setHope(e.target.value)}>
    <option value="">自動配置（指定なし）</option>
    {[FLEX_REST,'年休','特別休','非番','週休','祝日休','補助','研修','出張'].map(value=><option key={value} value={value} disabled={value==='年休'?annualLeaveUnavailable:value==='非番'&&dateFromDay(day).getUTCDay()===0}>{value===FLEX_REST?FLEX_REST_LABEL:value}</option>)}
    {dutyOptions.map(({name,index,allowed})=><option key={index} value={name} disabled={!allowed||!activeDuties.includes(index)}>{name||'担務'+(index+1)}{excluded.has(name)?'（欠区）':''}</option>)}
   </select></label>:<>
    {usingExisting&&<StaffRestResult result={usedRest?.kind===mode?usedRest:undefined}/>}
-   <label>担当区<select value={duty} disabled={disabled||locked} onChange={e=>setDuty(Number(e.target.value))}>
+   <label>担当区<select data-dialog-hint="廃休・買上で担当する区を選びます。「自動」で担当区を任せられます。" value={duty} disabled={disabled||locked} onChange={e=>setDuty(Number(e.target.value))}>
     <option value={-1}>自動</option>
     {dutyOptions.map(({name,index,allowed})=><option key={index} value={index} disabled={!allowed}>{name||'担務'+(index+1)}{excluded.has(name)?'（欠区）':''}</option>)}
    </select></label>
-   <label>使う{restLabel}<select value={source??''} disabled={disabled||locked} onChange={e=>setSource(e.target.value===''?null:Number(e.target.value))}>
+   <label>使う{restLabel}<select data-dialog-hint="使う休日を選びます。「自動（同じ週）」では勤務表の作成時に日付を探します。" value={source??''} disabled={disabled||locked} onChange={e=>setSource(e.target.value===''?null:Number(e.target.value))}>
     <option value="">自動（同じ週）</option>
     {source!==null&&!sourceDates.includes(source)&&<option value={source} disabled>{isoDay(source).replaceAll('-','/')}（要確認）</option>}
     {sourceDates.map(date=><option key={date} value={date}>{isoDay(date).replaceAll('-','/')}</option>)}
@@ -95,12 +95,12 @@ export default function StaffInputDialog({cfg,person,day,roster,verifiedRoster,o
   {sundayNonban&&mode==='hope'&&<p className="info-box">日曜日に非番は指定できません。</p>}
   {hopeConflict&&mode==='hope'&&<p className="info-box">選択中の担務は、欠区・配置対象外・ほかの職員の固定指定・増員や欠員の指定・担当可否のいずれかに該当します。</p>}
   {namedConflict&&<p className="info-box">この職員には同日の増員・欠員の指定があります。 <button className="text-link" type="button" onClick={onDay}>増員の設定を開く</button></p>}
-  {wantsReplacement&&!locked&&<label className="input-confirm"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>
+  {wantsReplacement&&!locked&&<label className="input-confirm"><input data-dialog-hint="既存の指定を置き換える場合は、変更内容を確認してチェックします。" type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>
    {mode==='hope'?existing?.row.kind:previous===FLEX_REST?FLEX_REST_LABEL:previous}を解除し、選択した内容に変更する
   </label>}
   <div className="unified-input-actions">
    {existing&&!locked&&<button type="button" className="button secondary" disabled={disabled} onClick={e=>onRemove(existing.index,e.currentTarget)}>廃休・買上を解除</button>}
-   <button type="submit" className="button primary" disabled={!canSave}>保存</button>
+   <button data-dialog-hint="「保存」でこの職員の指定を登録します。勤務表には次の自動作成で反映されます。" type="submit" className="button primary" disabled={!canSave}>保存</button>
   </div>
  </form>;
 }
