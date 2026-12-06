@@ -1,0 +1,4 @@
+import raw from './defaults.json';
+import type {NextDayRule,SpecialTransfer,StaffingEntry,StaffRestUse} from './roster-types';
+const defaults={...raw,restTargets:undefined as Partial<Record<'廃休'|'買上',number>>|undefined,extraRaw:raw.extraRaw as StaffingEntry[],keqRaw:raw.keqRaw as {row:number;num:number;areas:string}[],keepSupportCounts:undefined as Record<number,number>|undefined,supportRowCount:undefined as number|undefined,rosterLocks:undefined as Record<string,{name:string;value:string;kind?:number;restLabel?:string;restUse?:StaffRestUse;flexSubstitute?:true;specialRestFrom?:string;specialTransfers?:SpecialTransfer[]}[]>|undefined,nextDayRules:undefined as NextDayRule[]|undefined,weekdayDuties:undefined as Partial<Record<number,boolean[]>>|undefined,specialRestOrigins:[] as {name:string;num:number;from:string}[],hol:raw.hol as number[],keep:raw.keep as number[],priority:raw.staff.map(p=>p.pri),hojo:raw.staff.map(p=>p.hojo)};
+export default defaults;

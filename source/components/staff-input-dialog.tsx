@@ -1,0 +1,110 @@
+'use client';
+
+import {useState} from 'react';
+import {dutiesForDay,FLEX_REST,FLEX_REST_LABEL} from '../public/roster-rules.mjs';
+import {dateFromDay,isoDay} from '../lib/roster-dates';
+import StaffRestResult from './staff-rest-result';
+import type {Roster,StaffingEntry} from '../lib/roster-types';
+import {canRequestAnnualLeave,isStaffRest,staffingDay,type Config} from './staffing-input-rules';
+
+export default function StaffInputDialog({cfg,person,day,roster,verifiedRoster,onHope,onRest,onRemove,onDay,disabled}:{
+ cfg:Config; person:number; day:number; roster?:Roster; verifiedRoster?:Roster; disabled:boolean;
+ onHope:(value:string,index?:number)=>void; onRest:(kind:'廃休'|'買上',duty:number|undefined,source:number|undefined,index:number|undefined)=>void;
+ onRemove:(index:number,button:HTMLButtonElement)=>void; onDay:()=>void;
+}){
+ const j=day-cfg.startNum;
+ const staff=cfg.staff[person];
+ const {rows,excluded,locks,fixedByPerson}=staffingDay(cfg,day);
+ const named=rows.filter(({row})=>row.name?.trim()===staff.name.trim());
+ const existing=named.length===1&&isStaffRest(named[0].row)?named[0]:undefined;
+ const previous=cfg.hope[person]?.[j]??'';
+ const [mode,setMode]=useState<'hope'|'廃休'|'買上'>(()=>existing?.row.kind==='廃休'||existing?.row.kind==='買上'?existing.row.kind:'hope');
+ const [hope,setHope]=useState(previous);
+ const [duty,setDuty]=useState(existing?.row.dutyIndex??-1);
+ const [source,setSource]=useState<number|null>(existing?.row.restSourceNum??null);
+ const [confirmed,setConfirmed]=useState(false);
+ const noBuyout=dateFromDay(day).getUTCDay()===0||cfg.hol.includes(day);
+ const saturday=dateFromDay(day).getUTCDay()===6;
+ const locked=locks.length>0;
+ const fixedElsewhere=new Set(fixedByPerson.filter((_,index)=>index!==person));
+ const otherDuties=new Set(rows.filter(({index})=>index!==existing?.index).flatMap(({row})=>row.dutyIndex!=null?[row.dutyIndex]:[]));
+ const activeDuties=dutiesForDay(cfg,day).required;
+ const dutyOptions=cfg.duty.map((name,index)=>({name,index,allowed:!!name&&!!staff.ok[index]&&!excluded.has(name)&&!fixedElsewhere.has(name)&&!otherDuties.has(index)}));
+ const restLabel=mode==='廃休'?'週休':'非番';
+ const weekStart=cfg.startNum+Math.floor(j/7)*7;
+ const usingExisting:StaffingEntry|undefined=existing?.row.kind===mode?existing?.row:undefined;
+ const usedRest=verifiedRoster?.extraRestUses?.[person+':'+j];
+ const sourceDates=Array.from({length:Math.min(7,cfg.endNum-weekStart+1)},(_,i)=>weekStart+i)
+  .filter(date=>{
+   const n=date-cfg.startNum;
+   const saved=date===usingExisting?.restSourceNum;
+   const actual=roster?.verified!==false&&roster?.values[person]?.[n]===restLabel;
+   const available=(date===day||!cfg.hope[person]?.[n])&&!cfg.rosterLocks?.[date]?.length;
+   const used=cfg.extraRaw.some((row,index)=>index!==existing?.index&&row.name?.trim()===staff.name.trim()&&row.restSourceNum===date);
+   return available&&!used&&(saved||actual);
+  });
+ const modeChange=(value:typeof mode)=>{
+  setMode(value);
+  setConfirmed(false);
+  setSource(existing?.row.kind===value?existing.row.restSourceNum??null:null);
+ };
+ const hopeDuty=cfg.duty.indexOf(hope);
+ const hopeConflict=hopeDuty>=0&&(!dutyOptions[hopeDuty].allowed||!activeDuties.includes(hopeDuty));
+ const sourceValid=source===null||sourceDates.includes(source);
+ const namedConflict=named.length>0&&!existing;
+ const wantsReplacement=mode==='hope'?!!existing:!!previous;
+ const sameRest=existing?.row.kind===mode&&(existing.row.dutyIndex??-1)===duty&&(existing.row.restSourceNum??null)===source&&!previous;
+ const restAllowed=!(noBuyout&&mode==='買上')&&!(saturday&&mode==='廃休')&&(duty===-1?dutyOptions.some(o=>o.allowed&&activeDuties.includes(o.index)):dutyOptions[duty]?.allowed)&&sourceValid&&!namedConflict;
+ const sundayNonban=dateFromDay(day).getUTCDay()===0&&hope==='非番';
+ const annualLeaveUnavailable=!canRequestAnnualLeave(day,cfg.hol);
+ const hopeAllowed=!(annualLeaveUnavailable&&hope==='年休')&&!sundayNonban&&!hopeConflict&&!(namedConflict&&!!hope&&!(hope==='補助'&&named.every(({row})=>staffingOrdinary(row))));
+ const canSave=!disabled&&!locked&&(!wantsReplacement||confirmed)&&(mode==='hope'?hopeAllowed:restAllowed&&!sameRest);
+ const title=mode==='hope'?'休み・固定勤務を指定':'廃休・買上を指定';
+
+ return <form className="unified-input-form" onSubmit={e=>{
+  e.preventDefault();
+  if(!canSave)return;
+  if(mode==='hope')onHope(hope,existing?.index);
+  else onRest(mode,duty<0?undefined:duty,source??undefined,existing?.index);
+ }}>
+  <h2>{title}</h2>
+  <p>{staff.name}さん · {isoDay(day).replaceAll('-','/')}</p>
+  {locked&&<p className="info-box">勤務表を固定した日です。編集するには勤務表で固定を解除してください。</p>}
+  <label>入力の種類<select value={mode} disabled={disabled||locked} onChange={e=>modeChange(e.target.value as typeof mode)}>
+   <option value="hope">希望休・固定勤</option><option disabled={saturday}>廃休</option><option disabled={noBuyout}>買上</option>
+  </select></label>
+  {mode==='hope'?<label>休み・固定勤務<select value={hope} disabled={disabled||locked} onChange={e=>setHope(e.target.value)}>
+   <option value="">自動配置（指定なし）</option>
+   {[FLEX_REST,'年休','特別休','非番','週休','祝日休','補助','研修','出張'].map(value=><option key={value} value={value} disabled={value==='年休'?annualLeaveUnavailable:value==='非番'&&dateFromDay(day).getUTCDay()===0}>{value===FLEX_REST?FLEX_REST_LABEL:value}</option>)}
+   {dutyOptions.map(({name,index,allowed})=><option key={index} value={name} disabled={!allowed||!activeDuties.includes(index)}>{name||'担務'+(index+1)}{excluded.has(name)?'（欠区）':''}</option>)}
+  </select></label>:<>
+   {usingExisting&&<StaffRestResult result={usedRest?.kind===mode?usedRest:undefined}/>}
+   <label>担当区<select value={duty} disabled={disabled||locked} onChange={e=>setDuty(Number(e.target.value))}>
+    <option value={-1}>自動</option>
+    {dutyOptions.map(({name,index,allowed})=><option key={index} value={index} disabled={!allowed}>{name||'担務'+(index+1)}{excluded.has(name)?'（欠区）':''}</option>)}
+   </select></label>
+   <label>使う{restLabel}<select value={source??''} disabled={disabled||locked} onChange={e=>setSource(e.target.value===''?null:Number(e.target.value))}>
+    <option value="">自動（同じ週）</option>
+    {source!==null&&!sourceDates.includes(source)&&<option value={source} disabled>{isoDay(source).replaceAll('-','/')}（要確認）</option>}
+    {sourceDates.map(date=><option key={date} value={date}>{isoDay(date).replaceAll('-','/')}</option>)}
+   </select></label>
+   <p className="fine muted">日付の候補は前回の検証済み勤務表を参照します。自動にすると生成時に同じ週の{restLabel}を探します。</p>
+   {!restAllowed&&!namedConflict&&<p className="info-box">使える担当区と{restLabel}の日付を確認してください。</p>}
+  </>}
+  {annualLeaveUnavailable&&mode==='hope'&&<p className="fine muted">年休・計年は土日祝に指定できません。</p>}
+  {sundayNonban&&mode==='hope'&&<p className="info-box">日曜日に非番は指定できません。</p>}
+  {hopeConflict&&mode==='hope'&&<p className="info-box">選択中の担務は、欠区・配置対象外・ほかの職員の固定指定・増員や欠員の指定・担当可否のいずれかに該当します。</p>}
+  {namedConflict&&<p className="info-box">この職員には同日の増員・欠員の指定があります。 <button className="text-link" type="button" onClick={onDay}>増員の設定を開く</button></p>}
+  {wantsReplacement&&!locked&&<label className="input-confirm"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>
+   {mode==='hope'?existing?.row.kind:previous===FLEX_REST?FLEX_REST_LABEL:previous}を解除し、選択した内容に変更する
+  </label>}
+  <div className="unified-input-actions">
+   {existing&&!locked&&<button type="button" className="button secondary" disabled={disabled} onClick={e=>onRemove(existing.index,e.currentTarget)}>廃休・買上を解除</button>}
+   <button type="submit" className="button primary" disabled={!canSave}>保存</button>
+  </div>
+ </form>;
+}
+
+function staffingOrdinary(row:StaffingEntry){
+ return row.mode!=='vacancy'&&row.dutyIndex==null&&(!row.kind||row.kind==='指定なし');
+}

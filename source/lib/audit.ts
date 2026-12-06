@@ -1,0 +1,4 @@
+let db:Promise<IDBDatabase>|undefined;
+function open(){return db??=new Promise((ok,no)=>{const r=indexedDB.open('atelier-review',1);r.onupgradeneeded=()=>{for(const s of ['runs','notes','pdf'])r.result.createObjectStore(s,{keyPath:'id'}).createIndex('team','team')};r.onsuccess=()=>ok(r.result);r.onerror=()=>{db=undefined;no(r.error)}})}
+export async function addAudit(store:string,value:Record<string,unknown>){const d=await open();return new Promise<void>((ok,no)=>{const t=d.transaction(store,'readwrite');t.objectStore(store).put(value);t.oncomplete=()=>ok();t.onabort=t.onerror=()=>no(t.error)})}
+export async function audits(store:string,team:string):Promise<any[]>{const d=await open();return new Promise((ok,no)=>{const r=d.transaction(store).objectStore(store).index('team').getAll(team);r.onsuccess=()=>ok(r.result.sort((a,b)=>b.time-a.time));r.onerror=()=>no(r.error)})}
