@@ -4,10 +4,10 @@ import {CalendarDays,X} from 'lucide-react';
 import {isoDay as dateText} from '../lib/roster-dates';
 import FourWeekCalendar from './four-week-calendar';
 type Props={title:string;hint:string;values:number[];holidays?:number[];startNum:number;disabled?:boolean}&(
- {onChange:(values:number[])=>void;onSelectDay?:never;selection?:never}|
- {onChange?:never;onSelectDay:(day:number)=>void;selection:ReactNode}
+ {onChange:(values:number[])=>void;onSelectDay?:never;selection?:never;inlineDay?:never}|
+ {onChange?:never;onSelectDay:(day:number)=>void;selection:ReactNode;inlineDay?:number|null}
 );
-export default function DateListCalendar({title,hint,values,holidays,startNum,disabled,onChange,onSelectDay,selection}:Props){
+export default function DateListCalendar({title,hint,values,holidays,startNum,disabled,onChange,onSelectDay,selection,inlineDay}:Props){
  const [offset,setOffset]=useState(0);
  const selected=[...new Set(values)].sort((a,b)=>a-b);
 
@@ -20,8 +20,8 @@ export default function DateListCalendar({title,hint,values,holidays,startNum,di
    return <button type="button" key={n}
     aria-label={`${title} ${dateText(n)}${holiday?'（祝日）':''}`}
     disabled={disabled}
-    aria-haspopup={onSelectDay?'dialog':undefined}
-    data-guide-commit={onSelectDay?undefined:true} aria-pressed={onSelectDay?undefined:chosen}
+    aria-haspopup={onSelectDay&&inlineDay===undefined?'dialog':undefined}
+    data-guide-commit={onSelectDay?undefined:true} aria-pressed={inlineDay!==undefined?inlineDay===n:onSelectDay?undefined:chosen}
     className={[chosen?'calendar-selected':'',holiday?'calendar-holiday':'',weekday===0?'calendar-sunday':weekday===6?'calendar-saturday':''].join(' ')}
     onClick={()=>onSelectDay?onSelectDay(n):toggle(n)}>{label}</button>;
   }}/>

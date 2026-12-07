@@ -1,6 +1,7 @@
 'use client';
 
 import {useRef,useState} from 'react';
+import {X} from 'lucide-react';
 import DateListCalendar from './date-list-calendar';
 import type defaults from '../lib/defaults';
 import {dateFromDay,isoDay} from '../lib/roster-dates';
@@ -38,15 +39,19 @@ export default function ReductionCalendar({cfg,disabled,onEdit}:Props){
   dialog.current?.showModal();
  }
 
- function save(){
-  if(disabled||locked)return;
+ function updateAreas(date:number,areas:string[]){
+  if(disabled||cfg.rosterLocks?.[date]?.length)return;
   onEdit(next=>{
-   if(next.rosterLocks?.[day]?.length)return;
-   const index=next.keqRaw.findIndex(row=>row.num===day);
+   if(next.rosterLocks?.[date]?.length)return;
+   const index=next.keqRaw.findIndex(row=>row.num===date);
    const rowNumber=next.keqRaw[index]?.row??Math.max(0,...next.keqRaw.map(row=>Number(row.row)||0))+1;
-   next.keqRaw=next.keqRaw.filter(row=>row.num!==day);
-   if(draft.length)next.keqRaw.splice(index<0?next.keqRaw.length:index,0,{row:rowNumber,num:day,areas:draft.join('、')});
+   next.keqRaw=next.keqRaw.filter(row=>row.num!==date);
+   if(areas.length)next.keqRaw.splice(index<0?next.keqRaw.length:index,0,{row:rowNumber,num:date,areas:areas.join('、')});
   });
+ }
+
+ function save(){
+  updateAreas(day,draft);
   dialog.current?.close();
  }
 
@@ -57,12 +62,22 @@ export default function ReductionCalendar({cfg,disabled,onEdit}:Props){
    onSelectDay={open}
    selection={<div className="reduction-list">
     <h4>登録済みの欠区</h4>
-    {dates.length?<ul>{dates.map(date=><li key={date}>
-     <button type="button" className="reduction-entry" aria-haspopup="dialog" disabled={disabled} onClick={()=>open(date)}>
-      <time dateTime={isoDay(date)}>{dateLabel(date)}</time>
-      <span>{[...registered.get(date)!].join('、')||'担当区を確認'}</span>
-     </button>
-    </li>)}</ul>:<p className="no-selected-dates">登録はありません</p>}
+    {dates.length?<ul>{dates.map(date=>{
+     const label=dateLabel(date);
+     const areas=[...registered.get(date)!].join('、')||'担当区を確認';
+     const dateLocked=!!cfg.rosterLocks?.[date]?.length;
+     return <li className="staffing-list-row" key={date}>
+      <button type="button" className="reduction-entry" aria-haspopup="dialog" disabled={disabled} onClick={()=>open(date)}>
+       <time dateTime={isoDay(date)}>{label}</time>
+       <span title={areas}>{areas}</span>
+      </button>
+      <button type="button" className="staffing-list-remove" aria-label={label+'の欠区を削除'}
+       title={dateLocked?'勤務表でこの日の固定を解除してください。':label+'の欠区を削除'}
+       disabled={disabled||dateLocked} onClick={()=>updateAreas(date,[])}>
+       <X aria-hidden="true" size={20}/>
+      </button>
+     </li>;
+    })}</ul>:<p className="no-selected-dates">登録はありません</p>}
    </div>}
   />
   <dialog ref={dialog} className="date-picker-dialog reduction-dialog" aria-labelledby="reduction-dialog-title">

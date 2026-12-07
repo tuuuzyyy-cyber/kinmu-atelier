@@ -7,6 +7,17 @@ export function validateRoster(cfg,values,uses={},records=[],baseline=false) {
  const days = readDays(cfg);
  if (!Array.isArray(values) || values.length !== cfg.staff.length ||
      values.some(row => !Array.isArray(row) || row.length !== days.length)) return ['勤務表の行・列が入力と一致しません。'];
+ if(!baseline){
+  for(const [p,person] of cfg.staff.entries()){
+   if(person.leaveFixed!==true)continue;
+   for(const day of days){
+    if(['年休','計年'].includes(cfg.hope[p]?.[day.index])&&!['年休','計年'].includes(values[p][day.index]))
+     return [{person:p,day:day.date,note:'指定済みの年休・計年が保持されていません。'}];
+   }
+   const actual=values[p].filter(v=>v==='年休'||v==='計年').length;
+   if(actual!==person.leave)return [{person:p,day:cfg.startNum,note:person.name+'さんの年休固定は'+person.leave+'回、配置は'+actual+'回です。'}];
+  }
+ }
  if(!baseline && (records.length||specialPlan(cfg,days).requests.length)){
   const checked=checkTransfers(cfg,days,values,records);
   if(checked.error)return [checked.error];
@@ -18,7 +29,7 @@ export function validateRoster(cfg,values,uses={},records=[],baseline=false) {
  for (let p=0; p<cfg.staff.length; p++) {
   const row = values[p], person = cfg.staff[p];
   const fixedAnnual = days.filter(day => ['計年','年休'].includes(cfg.hope[p]?.[day.index])).length;
-  if (row.filter(value=>value==='年休').length>Math.max(annualTarget(cfg,person),fixedAnnual)) reject(p,0,'年休が設定回数を超過');
+  if (person.leaveFixed!==true&&row.filter(value=>value==='年休').length>Math.max(annualTarget(cfg,person),fixedAnnual)) reject(p,0,'年休が設定回数を超過');
   let consecutive=0;
   for (const day of days) {
    const d=day.index, value=row[d], raw=cfg.hope[p]?.[d], wanted=raw==='計年'?'年休':raw||'';
@@ -78,7 +89,7 @@ export function validateRoster(cfg,values,uses={},records=[],baseline=false) {
    const use=uses[p+':'+day.index];
    if(!use) continue;
    if((day.weekday===0||day.holiday)&&use.kind==='買上')reject(p,day.index,'日曜・祝日は買上にできません');
-   if(day.weekday===6 && use.kind==='廃休') reject(p,day.index,'土曜日は廃休にできません');
+   if((day.holiday||day.weekday===6) && use.kind==='廃休') reject(p,day.index,'土曜・祝日は廃休にできません');
    const value=values[p][day.index];
    const source=days[use.source-cfg.startNum],sourceKey=p+':'+use.source;
    const exchanged=use.source!==day.date;

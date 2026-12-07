@@ -57,7 +57,7 @@ export function readWorkspace(v){
 }
 export function addTeam(w,name,withStaff=false){
  name=name.trim();if(!name||w.teams.some(t=>t.name===name)||w.teams.length>=50)throw Error('班名は重複しない名前で入力してください（最大50班）。');
- const active=w.teams.find(t=>t.id===w.activeId),cfg=copy(active.cfg);cfg.staff=withStaff?cfg.staff:[{...cfg.staff[0],name:'職員1',leave:-1,pat:0}];cfg.staff.forEach(p=>p.grp=name);cfg.hope=cfg.staff.map(()=>Array(Math.max(0,Math.min(62,cfg.endNum-cfg.startNum+1))).fill(''));cfg.extraRaw=[];cfg.keqRaw=[];cfg.specialRestOrigins=[];delete cfg.rosterLocks;
+ const active=w.teams.find(t=>t.id===w.activeId),cfg=copy(active.cfg);cfg.staff=withStaff?cfg.staff:[{...cfg.staff[0],name:'職員1',leave:-1,leaveFixed:false,pat:0}];cfg.staff.forEach(p=>p.grp=name);cfg.hope=cfg.staff.map(()=>Array(Math.max(0,Math.min(62,cfg.endNum-cfg.startNum+1))).fill(''));cfg.extraRaw=[];cfg.keqRaw=[];cfg.specialRestOrigins=[];delete cfg.rosterLocks;
  const id=`team-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
  return {...w,activeId:id,teams:[...w.teams,{id,name,cfg,rosters:[],snapshot:'',summary:''}]};
 }

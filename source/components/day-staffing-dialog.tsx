@@ -23,8 +23,10 @@ export default function DayStaffingDialog({cfg,day,disabled,onSave,onRemove,onSt
  const [form,setForm]=useState<{
   kind:string;name:string;dutyIndex:number;count:number;
  }|null>(null);
- const noBuyout=dateFromDay(day).getUTCDay()===0||cfg.hol.includes(day);
- const saturday=dateFromDay(day).getUTCDay()===6;
+ const holiday=cfg.hol.includes(day);
+ const weekday=dateFromDay(day).getUTCDay();
+ const noBuyout=holiday||weekday===0;
+ const noCancellation=holiday||weekday===6;
  const locked=locks.length>0;
  const target=supportTargetFor(cfg,day);
  const current=rows.find(entry=>entry.index===index)?.row;
@@ -54,7 +56,7 @@ export default function DayStaffingDialog({cfg,day,disabled,onSave,onRemove,onSt
  const remaining=Math.max(0,cfg.staff.length-usedCount);
  const exceedsDailyLimit=!!form&&countsTowardStaffingLimit({mode,kind:form.kind})&&usedCount+form.count>cfg.staff.length;
  const personValid=!form?.name||(people.filter(p=>p.name===form.name).length===1&&people.some(p=>p.name===form.name&&p.allowed));
- const valid=form&&!(noBuyout&&form.kind==='買上')&&!(saturday&&form.kind==='廃休')&&(form.dutyIndex!==-2||form.kind===autoRest)&&!exceedsDailyLimit&&Number.isInteger(form.count)&&form.count>=1&&form.count<=cfg.staff.length&&
+ const valid=form&&!(noBuyout&&form.kind==='買上')&&!(noCancellation&&form.kind==='廃休')&&(form.dutyIndex!==-2||form.kind===autoRest)&&!exceedsDailyLimit&&Number.isInteger(form.count)&&form.count>=1&&form.count<=cfg.staff.length&&
   (form.dutyIndex<0?mode!=='vacancy':options[form.dutyIndex]?.allowed)&&personValid&&
   (form.count===1||(!form.name&&form.dutyIndex<0&&mode==='extra'));
  const allowNew=day>=cfg.startNum&&day<=cfg.endNum;
@@ -89,7 +91,7 @@ export default function DayStaffingDialog({cfg,day,disabled,onSave,onRemove,onSt
    <h3>{index===null?'増員を追加':mode==='vacancy'?'欠員の設定を変更':'増員の設定を変更'}</h3>
    <label>方法<select data-dialog-hint="増員の方法を選びます。職員を決めて廃休・買上を指定する場合は、その職員のマスを開きます。" value={form.kind} disabled={disabled||locked} onChange={e=>update({
     kind:e.target.value,dutyIndex:e.target.value!==autoRest&&form.dutyIndex===-2?-1:form.dutyIndex,name:e.target.value==='廃休'||e.target.value==='買上'?'':form.name,
-   })}>{staffingMethods.map(value=><option disabled={(saturday&&value==='廃休')||(noBuyout&&value==='買上')} value={value} key={value}>{staffingMethodLabel(value)}</option>)}</select></label>
+   })}>{staffingMethods.map(value=><option disabled={(noCancellation&&value==='廃休')||(noBuyout&&value==='買上')} value={value} key={value}>{staffingMethodLabel(value)}</option>)}</select></label>
    <label>担当区<select data-dialog-hint="増員する担当区を選びます。「補助」は担当区を指定しない増員です。" value={form.dutyIndex} disabled={disabled||locked||(form.count>1&&form.kind===autoRest&&form.dutyIndex!==-2)} onChange={e=>update({dutyIndex:Number(e.target.value)})}>
     {mode==='extra'&&(form.kind===autoRest||form.dutyIndex===-2)&&<option disabled={form.kind!==autoRest} value={-2}>自動（担当区のみ）</option>}
     <option value={-1} disabled={mode==='vacancy'}>{mode==='vacancy'?'担当区を選択':'補助（担当区の指定なし）'}</option>

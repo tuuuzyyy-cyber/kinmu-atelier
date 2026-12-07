@@ -49,9 +49,9 @@ function checkInputs(cfg, days) {
    if(cfg.rosterLocks?.[day.date]?.some(c=>c.restUse?.kind==='買上'||c.restLabel==='非番'))return prefix+'勤務表の固定を解除してください。';
    if(cfg.extraRaw.some(r=>r.num===day.date&&r.kind==='買上'))return prefix+'この日の買上指定を変更または解除してください。';
   }
-  if (day.weekday === 6) {
+  if (day.holiday || day.weekday === 6) {
    const date = new Date(day.date * 86400000);
-   const prefix = (date.getUTCMonth()+1)+'/'+date.getUTCDate()+'（土）は廃休にできません。';
+   const prefix = (date.getUTCMonth()+1)+'/'+date.getUTCDate()+(day.weekday===6?'（土）':'（祝）')+'は廃休にできません。';
    if (cfg.rosterLocks?.[day.date]?.some(cell => cell.restUse?.kind === '廃休' || cell.restLabel === '週休'))
     return prefix+'勤務表の固定を解除してください。';
    if (cfg.extraRaw.some(row => row.num === day.date && row.kind === '廃休'))
@@ -105,6 +105,12 @@ function expression(terms) {
 
 export function createModel(input) {
  const days = readDays(input);
+ for(const [p,person] of input.staff.entries()){
+  if(person.leaveFixed!==true)continue;
+  if(!Number.isInteger(person.leave)||person.leave<0||person.leave>20)return {error:person.name+'さんの固定する年休回数は0～20回で指定してください。'};
+  const specified=days.filter(day=>[input.hope[p]?.[day.index],input.rosterLocks?.[day.date]?.find(c=>c.name===person.name)?.value].some(v=>v==='年休'||v==='計年')).length;
+  if(specified>person.leave)return {error:person.name+'さんは年休を'+person.leave+'回に固定していますが、指定済みの年休・計年が'+specified+'日あります。'};
+ }
  const {base:cfg,requests}=specialPlan(input,days);
  const error = checkInputs(cfg,days) || targetIssue(cfg);
  if (error) return {error};
@@ -151,16 +157,21 @@ export function createModel(input) {
     }
    }
   }
-  const fixedAnnual = (cfg.hope[p] ?? []).slice(0,days.length).filter(value => value === '年休'||value==='計年').length;
-  const limit = Math.max(fixedAnnual,annualTarget(cfg,person));
-  const thresholds = [];
-  for (let i=0; i<limit; i++) {
-   const name='a_' + p + '_' + i;
-   thresholds.push(name);
-   bin(name);
-   reward([name],leaveWeight + (i===0 ? firstLeaveWeight : 0) + (limit-i) / (slots+1));
+  if(person.leaveFixed===true){
+   // Each special transfer replaces one modeled annual leave in the final roster.
+   add(terms(annual),'=',person.leave+requests.filter(r=>r.p===p).length);
+  }else{
+   const fixedAnnual = (cfg.hope[p] ?? []).slice(0,days.length).filter(value => value === '年休'||value==='計年').length;
+   const limit = Math.max(fixedAnnual,annualTarget(cfg,person));
+   const thresholds = [];
+   for (let i=0; i<limit; i++) {
+    const name='a_' + p + '_' + i;
+    thresholds.push(name);
+    bin(name);
+    reward([name],leaveWeight + (i===0 ? firstLeaveWeight : 0) + (limit-i) / (slots+1));
+   }
+   add(terms(annual).concat(terms(thresholds,-1)), '=', 0);
   }
-  add(terms(annual).concat(terms(thresholds,-1)), '=', 0);
   const rest = days.map(day => select(p,day.index,value=>REST.includes(value)));
   const penalty = (name,items,rhs,weight) => {
    add([...items,[name,-1]],'<=',rhs);
@@ -174,7 +185,7 @@ export function createModel(input) {
     for (const [offset,label] of [[0,'週休'],[6,'非番']]) {
 
      if ((day.weekday===0 || day.holiday) && label==='非番') continue;
-     if (day.weekday === 6 && label === '週休') continue;
+     if ((day.holiday || day.weekday === 6) && label === '週休') continue;
      const exchanged=day.off && (day.holiday||day.weekday!==offset);
      const flexibleSources=exchanged ? days.filter(other=>!other.off && Math.floor(other.index/7)===Math.floor(d/7) &&
       !cfg.hope[p]?.[other.index]) : [day];
@@ -319,6 +330,7 @@ export function createModel(input) {
    if(requests.some(other=>other.p===r.p&&other.day===day.date))continue;
    const lock=input.rosterLocks?.[day.date]?.some(c=>c.name===cfg.staff[r.p].name);
    for(const middle of (r.kind==='週休'?[false,true]:[false])){
+    if(!middle&&input.staff[r.p].leaveFixed===true&&['年休','計年'].includes(input.hope[r.p]?.[day.index]))continue;
     const held=middle?r.held?.nonbanSource:r.held?.source;
     if((lock||held!=null)&&held!==day.date)continue;
     if(middle?(day.holiday||Math.floor((r.day-cfg.startNum)/7)!==Math.floor(day.index/7)):day.off)continue;

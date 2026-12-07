@@ -535,8 +535,16 @@
 .reduction-options label{display:flex;align-items:center;gap:8px;min-height:40px;padding:5px 8px;border:1px solid var(--line);border-radius:7px;background:#fff;font-size:.875rem;overflow-wrap:anywhere}
 .reduction-options input{flex:none;accent-color:#345b47}
 .reduction-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:14px}
+.support-count-panel{margin-bottom:12px}
 .support-count-panel label{display:grid;gap:6px;font-size:.875rem}
 .support-count-panel select{min-height:44px;font-size:1rem}
+.staffing-list-row{display:grid;grid-template-columns:minmax(0,1fr) 44px;background:#eff4eb;border:1px solid var(--line);border-radius:7px}
+.staffing-list-row .reduction-entry{flex-wrap:nowrap;align-items:center;min-width:0;white-space:nowrap;background:transparent;border:0}
+.staffing-list-row .reduction-entry > span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.staffing-list-remove{display:grid;place-items:center;align-self:stretch;min-height:44px;padding:0;color:var(--ink);background:transparent;border:0;border-radius:7px;cursor:pointer}
+.staffing-list-remove:hover:not(:disabled){background:#fce8e6;color:#a22d27}
+.staffing-list-remove:disabled{opacity:.4;cursor:default}
+
 
 .unified-input-hint{margin:0 0 8px;color:var(--green-dark);font-size:.875rem;font-weight:600}
 .unified-table-controls{display:flex;justify-content:flex-end;margin:6px 0}
@@ -694,3 +702,7 @@
 .dialog-guide p{margin:0 0 .4rem}
 .dialog-guide .guide-actions{display:flex;gap:.35rem;flex-wrap:wrap}
 .unified-input-dialog:has(.dialog-guide)>.modal-close{z-index:3}
+
+.config-table select.annual-leave-select{padding-block:4.5px}
+.annual-count-lock{display:flex;align-items:center;justify-content:center;gap:3px;white-space:nowrap;margin-top:3px;font-size:11px}
+.config-table .annual-count-lock input[type=checkbox]{width:14px;min-width:14px;height:14px}

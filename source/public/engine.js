@@ -2069,7 +2069,7 @@ function prepareExtraStaffing(cfg) {
     var day = row.num - startNum;
     if (day < 0 || day >= ND) { extraIgnored++; continue; }
     if ((dow[day]===7||isHolD[day])&&kind==='買上')return fmtMD(row.num)+'：日曜・祝日は買上にできません。指定を変更または解除してください。';
-    if (dow[day] === 6 && kind === '廃休') return fmtMD(row.num)+'（土）は廃休にできません。指定を変更または解除してください。';
+    if ((isHolD[day] || dow[day] === 6) && kind === '廃休') return fmtMD(row.num)+(dow[day]===6?'（土）':'（祝）')+'は廃休にできません。指定を変更または解除してください。';
     if (row.mode === 'vacancy') {
       var area = row.dutyIndex;
       if (n !== 1 || !Number.isInteger(area) || area < 0 || area >= NDT) return '欠員の担当区を選んでください。';
@@ -2291,7 +2291,7 @@ function extraActionsForTier(task, tier) {
 function extraActions(task) {
   var actions = [], day = task.day;
   if ((dow[day]===7||isHolD[day])&&task.kind==='買上')return actions;
-  if (dow[day] === 6 && task.kind === '廃休') return actions;
+  if ((isHolD[day] || dow[day] === 6) && task.kind === '廃休') return actions;
   if (task.fixedMember !== undefined) {
     var member = task.fixedMember, fixedValue = fixHojo[day][member] ? '補助' : dName[fixDuty[day][member]];
     if (sVal[member][day] !== fixedValue) return [];
@@ -3814,6 +3814,10 @@ function generateRoster(e, emit, pass, options) {
     }
     for (var sunday = 0; sunday < days; sunday++) {
       var num = cfg.startNum + sunday;
+      if (cfg.hol.includes(num) && cfg.rosterLocks?.[num]?.some(function(entry) { return entry.restUse?.kind === '廃休' || entry.restLabel === '週休'; })) {
+        emit({type:'error',failureKind:'conflict',message:fmtMD(num)+'（祝）は廃休にできません。勤務表で日付の固定を解除してください。'});
+        return;
+      }
       if (dowOf(num) !== 7) continue;
       var fixedNonban = cfg.rosterLocks?.[num]?.find(function(entry) { return entry.value === '非番'; });
       var requestedNonban = cfg.staff.find(function(_,p) { return cfg.hope[p]?.[sunday] === '非番'; });

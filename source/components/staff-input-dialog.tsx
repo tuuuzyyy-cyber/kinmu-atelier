@@ -23,8 +23,10 @@ export default function StaffInputDialog({cfg,person,day,roster,verifiedRoster,o
  const [duty,setDuty]=useState(existing?.row.dutyIndex??-1);
  const [source,setSource]=useState<number|null>(existing?.row.restSourceNum??null);
  const [confirmed,setConfirmed]=useState(false);
- const noBuyout=dateFromDay(day).getUTCDay()===0||cfg.hol.includes(day);
- const saturday=dateFromDay(day).getUTCDay()===6;
+ const weekday=dateFromDay(day).getUTCDay();
+ const holiday=cfg.hol.includes(day);
+ const noBuyout=holiday||weekday===0;
+ const noCancellation=holiday||weekday===6;
  const locked=locks.length>0;
  const fixedElsewhere=new Set(fixedByPerson.filter((_,index)=>index!==person));
  const otherDuties=new Set(rows.filter(({index})=>index!==existing?.index).flatMap(({row})=>row.dutyIndex!=null?[row.dutyIndex]:[]));
@@ -54,8 +56,8 @@ export default function StaffInputDialog({cfg,person,day,roster,verifiedRoster,o
  const namedConflict=named.length>0&&!existing;
  const wantsReplacement=mode==='hope'?!!existing:!!previous;
  const sameRest=existing?.row.kind===mode&&(existing.row.dutyIndex??-1)===duty&&(existing.row.restSourceNum??null)===source&&!previous;
- const restAllowed=!(noBuyout&&mode==='買上')&&!(saturday&&mode==='廃休')&&(duty===-1?dutyOptions.some(o=>o.allowed&&activeDuties.includes(o.index)):dutyOptions[duty]?.allowed)&&sourceValid&&!namedConflict;
- const sundayNonban=dateFromDay(day).getUTCDay()===0&&hope==='非番';
+ const restAllowed=!(noBuyout&&mode==='買上')&&!(noCancellation&&mode==='廃休')&&(duty===-1?dutyOptions.some(o=>o.allowed&&activeDuties.includes(o.index)):dutyOptions[duty]?.allowed)&&sourceValid&&!namedConflict;
+ const sundayNonban=weekday===0&&hope==='非番';
  const annualLeaveUnavailable=!canRequestAnnualLeave(day,cfg.hol);
  const hopeAllowed=!(annualLeaveUnavailable&&hope==='年休')&&!sundayNonban&&!hopeConflict&&!(namedConflict&&!!hope&&!(hope==='補助'&&named.every(({row})=>staffingOrdinary(row))));
  const canSave=!disabled&&!locked&&(!wantsReplacement||confirmed)&&(mode==='hope'?hopeAllowed:restAllowed&&!sameRest);
@@ -71,11 +73,12 @@ export default function StaffInputDialog({cfg,person,day,roster,verifiedRoster,o
   <p>{staff.name}さん · {isoDay(day).replaceAll('-','/')}</p>
   {locked&&<p data-dialog-hint="固定中の日です。内容を変更するには勤務表で日の固定を解除してください。" className="info-box">勤務表を固定した日です。編集するには勤務表で固定を解除してください。</p>}
   <label>入力の種類<select data-dialog-hint="この職員に登録する内容を「希望休・固定勤」「廃休」「買上」から選びます。" value={mode} disabled={disabled||locked} onChange={e=>modeChange(e.target.value as typeof mode)}>
-   <option value="hope">希望休・固定勤</option><option disabled={saturday}>廃休</option><option disabled={noBuyout}>買上</option>
+   <option value="hope">希望休・固定勤</option><option disabled={noCancellation}>廃休</option><option disabled={noBuyout}>買上</option>
   </select></label>
+  {!existing&&usedRest&&mode==='hope'&&<StaffRestResult result={usedRest}/>}
   {mode==='hope'?<label>休み・固定勤務<select data-dialog-hint="希望する休みや固定する担務を選びます。「自動配置（指定なし）」で希望の指定を外せます。" value={hope} disabled={disabled||locked} onChange={e=>setHope(e.target.value)}>
    <option value="">自動配置（指定なし）</option>
-   {[FLEX_REST,'年休','特別休','非番','週休','祝日休','補助','研修','出張'].map(value=><option key={value} value={value} disabled={value==='年休'?annualLeaveUnavailable:value==='非番'&&dateFromDay(day).getUTCDay()===0}>{value===FLEX_REST?FLEX_REST_LABEL:value}</option>)}
+   {[FLEX_REST,'年休','特別休','非番','週休','祝日休','補助','研修','出張'].map(value=><option key={value} value={value} disabled={value==='年休'?annualLeaveUnavailable:value==='非番'&&weekday===0}>{value===FLEX_REST?FLEX_REST_LABEL:value}</option>)}
    {dutyOptions.map(({name,index,allowed})=><option key={index} value={name} disabled={!allowed||!activeDuties.includes(index)}>{name||'担務'+(index+1)}{excluded.has(name)?'（欠区）':''}</option>)}
   </select></label>:<>
    {usingExisting&&<StaffRestResult result={usedRest?.kind===mode?usedRest:undefined}/>}

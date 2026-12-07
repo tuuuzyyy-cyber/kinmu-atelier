@@ -5,11 +5,12 @@ import {useEffect,useState,useRef} from 'react';
 
 const selectors:Record<string,string>={
  basic:'#workspace-team, [data-guide-settings] > .form-grid > label:not(:has(.weight-row)), .weight-row input, .rest-interval-row label, .rest-count-fields > label, .date-picker-pair > section, .reduction-settings > :first-child',
- staff:'.config-table > tbody > tr > td > :is(input:not([readonly]),select):not(:disabled)',
+ staff:'.config-table > tbody > tr > td > :is(input:not([readonly]),select):not(:disabled), .config-table .annual-count-lock input',
  duty:'.weekday-add, .duty-settings tbody td:has(input), .duty-settings tbody td:has(select)',
 };
 
 function fieldName(el:HTMLElement){
+ if(el.closest('.annual-count-lock'))return el.getAttribute('aria-label')||'年休回数を固定';
  if(el.matches('.weight-row input'))return el.getAttribute('aria-label')||'優先度の強さ';
  if(el.id==='workspace-team')return '設定・勤務表の班';
  const cell=el.closest('td');
@@ -23,6 +24,7 @@ function fieldName(el:HTMLElement){
 }
 
 function fieldHint(name:string,setting:string){
+ if(name.includes('年休回数を固定'))return 'チェックすると、その職員の作成期間中の年休・計年が、選んだ回数と一致する案だけを採用します。';
  const hints:[RegExp,string][]=[
   [/設定・勤務表の班/,'勤務表を作成する班を選びます。'],[/開始日/,'勤務表の最初の日曜日を選びます。'],
   [/終了日/,'勤務表の最終日を選びます。'],[/作成日/,'勤務表に記載する作成日を選びます。'],
@@ -30,7 +32,7 @@ function fieldHint(name:string,setting:string){
   [/廃休|買上/,'職員1人あたりの上限回数を入力します。空欄はおまかせです。'],
   [/級の強さ/,'この級の配置希望をどのくらい優先するか、1～100の整数で入力します。'],
   [/寄せたい/,'補助を優先して配置する曜日を選びます。'],[/最小|最大/,'単休と単休の間に空ける日数を入力します。'],
-  [/祝日/,'祝日として扱う日を選びます。'],[/増区|補助を残す/,'日付を選び、必要な補助人数を保存します。'],
+  [/祝日/,'祝日として扱う日を選びます。'],[/増区|補助を残す/,'日付を選び、カレンダー下の最低人数を変更します。'],
   [/欠区|減区/,'日付と休止する担務を選び、保存します。'],[/曜日を追加/,'平日と異なる配置にする曜日を選びます。']
  ];
  if(setting==='basic'||name==='曜日を追加')for(const [pattern,hint] of hints)if(pattern.test(name))return hint;
@@ -76,7 +78,7 @@ export default function SettingsFieldGuide({setting,index,setIndex,onBack,onNext
     const button=el.closest<HTMLElement>('[data-guide-commit]');
     if(!button)return;
     const group=button.dataset.guideCommit;
-    if(!active.contains(button)&&!(group==='support'&&active.parentElement?.contains(button)&&active===active.parentElement?.querySelector('section:last-of-type'))&&!(group==='reduction'&&active.parentElement?.contains(button)&&active.closest('.reduction-settings')))return;
+    if(!active.contains(button)&&!(group==='reduction'&&active.parentElement?.contains(button)&&active.closest('.reduction-settings')))return;
    }else{
     if(!active.contains(el)||el.closest('dialog')||!(el instanceof HTMLInputElement||el instanceof HTMLSelectElement)||!el.validity.valid)return;
    }
