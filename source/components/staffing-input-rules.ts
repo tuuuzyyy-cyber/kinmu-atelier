@@ -5,8 +5,8 @@ import type {StaffingEntry} from '../lib/roster-types';
 
 export type Config=typeof defaults;
 export const autoRest='自動（廃休・買上あり）';
-export const staffingMethods=['指定なし',autoRest,'廃休','買上'];
-export const staffingMethodLabel=(value:string)=>!value||value==='指定なし'?'自動':value;
+export const staffingHint='通常勤務を優先し、不足時は基本設定の上限内で廃休、買上の順に試します。';
+export const staffingDetail='廃休・買上は職員ごとに上限を守ります。0回は禁止、空欄はおまかせです。特定の職員に廃休や買上を指定する場合は、その職員のマスを開きます。';
 // 欠員の通常配置は必要担務に含まれ、増員枠を使わない。
 export function countsTowardStaffingLimit(row:Pick<StaffingEntry,'mode'|'kind'>){
  const kind=row.kind?.trim();
@@ -16,6 +16,13 @@ export function countsTowardStaffingLimit(row:Pick<StaffingEntry,'mode'|'kind'>)
 export function canRequestAnnualLeave(day:number,holidays:readonly number[]){
  const weekday=dateFromDay(day).getUTCDay();
  return weekday>=1&&weekday<=5&&!holidays.includes(day);
+}
+
+export function nextSupportSlot(rows:StaffingEntry[],day:number){
+ const used=new Set(rows.filter(row=>row.num===day&&row.dutyIndex==null&&row.mode!=='vacancy').map(row=>row.supportSlot));
+ let slot=1;
+ while(used.has(slot))slot++;
+ return slot;
 }
 
 export const nextStaffingRow=(rows:StaffingEntry[])=>Math.max(0,...rows.map(row=>Number(row.row)||0))+1;

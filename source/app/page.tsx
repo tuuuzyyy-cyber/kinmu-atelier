@@ -1,6 +1,6 @@
 'use client';
 import {dateFromDay,isoDay as iso} from '../lib/roster-dates';
-import {scheduleCellTone,dutiesForDay,splitDutyAreas,FLEX_REST,FLEX_REST_LABEL,flexibleRestDisplay,nextDayRulesFor,specialRestOrigin} from '../public/roster-rules.mjs';
+import {scheduleCellTone,dutiesForDay,splitDutyAreas,SEASONAL_LEAVE,FLEX_REST,FLEX_REST_LABEL,restLabelForDisplay,flexibleRestDisplay,nextDayRulesFor,specialRestOrigin} from '../public/roster-rules.mjs';
 import type {FailureKind,Roster,StaffingEntry} from '../lib/roster-types';
 import {useState,useEffect,useRef} from 'react';
 import {CalendarDays,Users,SlidersHorizontal,ChevronLeft,ChevronRight,ChevronDown,Plus,ArrowUpRight,Download,Check,CheckCheck,ShieldCheck,Sparkles,Clock3,Leaf,HelpCircle,X,FileUp,Printer,LoaderCircle,AlertCircle,PanelLeftClose,RotateCcw} from 'lucide-react';
@@ -13,19 +13,20 @@ import DateListCalendar from '../components/date-list-calendar';
 import TableViewport from '../components/table-viewport';
 import RosterButtonGuide from '../components/roster-button-guide';
 import InputDialogGuide from '../components/input-dialog-guide';
-import UnifiedInputTable from '../components/unified-input-table';
+import UnifiedInputTable,{hopeSteps} from '../components/unified-input-table';
 import StaffInputDialog from '../components/staff-input-dialog';
 import DayStaffingDialog from '../components/day-staffing-dialog';
-import {canRequestAnnualLeave,nextStaffingRow} from '../components/staffing-input-rules';
+import {canRequestAnnualLeave,isStaffRest,nextStaffingRow,nextSupportSlot} from '../components/staffing-input-rules';
 import {Dialog,DialogContent,DialogTitle,DialogDescription} from '../components/ui/dialog';
 import ReductionCalendar from '../components/reduction-calendar';
 import SupportCalendar from '../components/support-calendar';
 import ReviewDesk from '../components/review-desk';
 import {addAudit} from '../lib/audit';
 import {createRosterWorker} from '../lib/roster-worker';
-import {periodRestLimits,targetIssue} from '../public/optimizer/rest-targets.mjs';
+import {periodRestLimits,restTargetsFor,targetIssue} from '../public/optimizer/rest-targets.mjs';
 import {searchLimitSeconds} from '../public/optimizer/solve.mjs';
 import defaults from '../lib/defaults';
+import {annualPlan,isAnnualLeave} from '../public/optimizer/input.mjs';
 import {dutyLockDates,dutyReferences,removeDuty} from '../lib/duties.mjs';
 import useTeamWorkspace from '../lib/use-team-workspace';
 import {readWorkspace} from '../lib/team-workspace.mjs';
@@ -36,7 +37,7 @@ type DeletionKind='staff'|'duty'|'extraRaw'|'nextDayRules';
 const dayLabel=(n:number)=>{let d=dateFromDay(n);return `${d.getUTCMonth()+1}/${d.getUTCDate()}`};
 const MAX_STAFF = 30;
 const MAX_DUTIES = 25;
-const rest=(s:string)=>[FLEX_REST,'特別休','年休','計年','週休','非番','祝日休'].includes(s);
+const rest=(s:string)=>[FLEX_REST,...SEASONAL_LEAVE,'特別休','年休','計年','週休','非番','祝日休'].includes(s);
 const redDateColumn=(n:number,holidays:number[])=>holidays.includes(n)||dateFromDay(n).getUTCDay()===0?'date-red-col':'';
 const weekdayOptions=[1,2,3,4,5];
 const weekdayLabel=(day:number)=>'日月火水木金土'[day]+'曜日';
@@ -63,9 +64,12 @@ const guideSteps=[
  {title:'班・基本設定',tab:'settings',setting:'basic',hint:'班を選び、開始日と祝日を確認しましょう。'},
  {title:'職員・担当可否',tab:'settings',setting:'staff',hint:'氏名から右へ順に入力します。最後の担務の次は、次の職員の氏名です。'},
  {title:'曜日別の配置',tab:'settings',setting:'duty',hint:'平日・土曜・日曜・祝日に必要な担務を選びましょう。'},
- {title:'希望休・固定勤',tab:'hope',hint:'希望休や固定勤は職員のマスから、増員は日付から入力します。'},
+ {title:'翌日の配慮',tab:'settings',setting:'next-day',hint:'「職員・担当可否」で「適用」にした職員について、元の担務の翌日に優先する担務や休みを設定します。配置条件によっては希望どおりにならない場合があります。'},
+ {title:'希望休・固定勤',tab:'hope',hint:'日付ボタン、職員のマス、行の右端の「全休」の順に使い方を確認します。'},
  {title:'勤務表の作成',tab:'roster',hint:'「3案を自動作成」を押し、できた案を選んで確認しましょう。'},
 ];
+
+const hopeGuideIndex=guideSteps.findIndex(step=>step.tab==='hope');
 
 export default function Home(){
  const [guideIndex,setGuideIndex]=useState<number|null>(null);
@@ -79,11 +83,16 @@ export default function Home(){
   setGuideIndex(index);setTab(step.tab);if(step.setting)setSetting(step.setting);
   window.scrollTo(0,0);
  }
+ function nextHopeStep(){
+  if(cfg.staff.length&&fieldIndex<hopeSteps.length-1)setFieldIndex(fieldIndex+1);
+  else advanceGuide(hopeGuideIndex,false);
+ }
  function advanceGuide(index:number,pass:boolean){
   setPassed(old=>pass?[...old.filter(n=>n!==index),index]:old.filter(n=>n!==index));
   openGuideStep(index+1);
  }
  const {workspace,active,hydrated,saved,loadError,saveError,retrySave,recoveryData,setCfg,setRosters,setSnapshot,setSummary,switchTeam,createTeam,rename,restoreWorkspace}=useTeamWorkspace();const {cfg,rosters,snapshot,summary}=active;
+ const [annualExtras,setAnnualExtras]=useState<number[]|null>(null);
  const [pendingBackup,setPendingBackup]=useState<{name:string;workspace:ReturnType<typeof readWorkspace>}|null>(null);
  const [readingBackup,setReadingBackup]=useState(false);
  const [backupError,setBackupError]=useState(''),[showBackup,setShowBackup]=useState(false);
@@ -102,6 +111,16 @@ export default function Home(){
  useEffect(()=>()=>{worker.current?.terminate();if(workerDeadline.current!==null)clearTimeout(workerDeadline.current);},[]);
  useEffect(()=>{if(!notice)return;let t=setTimeout(()=>setNotice(''),5500);return()=>clearTimeout(t)},[notice]);
  const previousCfg=(()=>{try{return JSON.parse(snapshot)}catch{return null}})();const structureMatches=previousCfg?.startNum===cfg.startNum&&previousCfg?.endNum===cfg.endNum&&JSON.stringify(previousCfg?.staff?.map((p:any)=>p.name))===JSON.stringify(cfg.staff.map(p=>p.name));const roster=structureMatches?rosters[Math.min(option,rosters.length-1)]:undefined;const validStart=Number.isInteger(cfg.startNum)&&dateFromDay(cfg.startNum).getUTCDay()===0;const nd=cfg.endNum-cfg.startNum+1;const validDays=Number.isInteger(nd)&&nd>=14&&nd<=28;const days=validDays?Array.from({length:nd},(_,i)=>cfg.startNum+i):[];
+ const annualOverrides=validDays?cfg.staff.flatMap((person,p)=>{
+  const {manual,target}=annualPlan(cfg,p);
+  const required=Math.max(target,manual)+(annualExtras?.[p]??0);
+  return required>target?[{name:person.name,required,target}]:[];
+ }):[];
+ const annualWeekdays=days.filter(day=>canRequestAnnualLeave(day,cfg.hol)).length;
+ const annualWarnings=validDays?cfg.staff.filter(person=>person.leaveFixed&&person.leave>annualWeekdays).map(person=>
+  person.name+'さんは年休を'+person.leave+'回に固定しています。この期間で年休を置ける平日は'+annualWeekdays+'日です。回数固定を外すか、固定回数を減らしてください。'
+ ):[];
+
  const hasHolidayCancellation=days.some((day,j)=>cfg.hol.includes(day)&&cfg.staff.some((_,p)=>
   roster?.extraRestUses?.[p+':'+j]?.kind==='廃休'||roster?.extraRestLabels?.[p+':'+j]==='週休'));
  const stale=hasHolidayCancellation||snapshot!==JSON.stringify(cfg);
@@ -115,11 +134,11 @@ export default function Home(){
    (row.kind==='買上'||row.kind==='廃休');
   const extra=cfg.extraRaw.find(sameCell);
   const oldExtra:StaffingEntry|undefined=previousCfg.extraRaw?.find(sameCell);
-  if(extra&&(extra.kind!==oldExtra?.kind||extra.dutyIndex!==oldExtra?.dutyIndex||extra.restSourceNum!==oldExtra?.restSourceNum)){
-   return [extra.kind,extra.dutyIndex!=null?cfg.duty[extra.dutyIndex]:''].filter(Boolean).join('・');
+  if(extra&&(extra.kind!==oldExtra?.kind||extra.dutyIndex!==oldExtra?.dutyIndex||extra.supportSlot!==oldExtra?.supportSlot||extra.restSourceNum!==oldExtra?.restSourceNum)){
+   return [extra.kind,extra.supportSlot!=null?'補助':extra.dutyIndex!=null?cfg.duty[extra.dutyIndex]:''].filter(Boolean).join('・');
   }
   if(current===before&&!(oldExtra&&!extra))return '';
-  return current==='年休'&&cfg.staff[person].kind==='本務者'?'計年':flexibleRestDisplay(current||'自動');
+  return current==='年休'&&cfg.staff[person].kind==='本務者'?'計年':restLabelForDisplay(current||'自動');
  }
  const locked=(n:number)=>!!cfg.rosterLocks?.[n];
  const withoutLocks=(c:Cfg)=>JSON.stringify({...c,rosterLocks:undefined});
@@ -295,6 +314,17 @@ export default function Home(){
   while(n.hope[p].length<j)n.hope[p].push('');
   n.hope[p][j]=value;
  }
+ function setFullRest(p:number){
+  if(inputsDisabled||!days.length||!cfg.staff[p]||days.some(day=>cfg.rosterLocks?.[day]?.length))return;
+  const name=cfg.staff[p].name;
+  const assigned=cfg.extraRaw.filter(row=>days.includes(row.num)&&row.name?.trim()===name.trim());
+  if(assigned.some(row=>!isStaffRest(row)))return;
+  edit(n=>{
+   n.extraRaw=n.extraRaw.filter(row=>!days.includes(row.num)||row.name?.trim()!==name.trim()||!isStaffRest(row));
+   for(let j=0;j<days.length;j++)setHopeValue(n,p,j,FLEX_REST);
+  });
+  setNotice(name+'さんの全'+days.length+'日を「おまかせ」にしました。');
+ }
  function openRepairTarget(target:{day:number;person:number}){
   if(inputsDisabled||target.day<cfg.startNum||target.day>cfg.endNum||
    cfg.rosterLocks?.[target.day]?.length||!cfg.staff[target.person]||
@@ -308,7 +338,7 @@ export default function Home(){
  }
  const [trial,setTrial]=useState<{base:string;team:string;cfg:Cfg;options:Roster[];label:string}|null>(null);
  function run(){generate()}
- function generate(target?:{day:number;person:number}){
+ function generate(target?:{day:number;person:number},approved?:number[]){
   const original=active.cfg;
   const cfg=clone(original);
   const label=target?dayLabel(target.day)+' '+cfg.staff[target.person].name+'さんを自動配置':'';
@@ -325,10 +355,11 @@ export default function Home(){
      const strength=k==='h'?v/50:v;return !Number.isInteger(strength)||strength<1||strength>100;
     }))){setError('回数・日数・優先度は入力欄の範囲内の整数で指定してください。');return}
   if(!validDays){setError('作成期間は14～28日にしてください。');return}
+  if(annualWarnings.length){setGenerationError({failureKind:'inputError',message:annualWarnings.join('\n')});setTab('roster');return}
   if(cfg.staff.some(p=>!p.name.trim())||new Set(cfg.staff.map(p=>p.name)).size!==cfg.staff.length){
    setError('職員名の空欄・重複を修正してください。');return;
   }
-  for(let p=0;p<cfg.staff.length;p++)for(let j=0;j<nd;j++)if(cfg.hope[p]?.[j]==='年休'&&!canRequestAnnualLeave(cfg.startNum+j,cfg.hol)){
+  for(let p=0;p<cfg.staff.length;p++)for(let j=0;j<nd;j++)if(isAnnualLeave(cfg.hope[p]?.[j])&&!canRequestAnnualLeave(cfg.startNum+j,cfg.hol)){
    setGenerationError({failureKind:'inputError',message:`${cfg.staff[p].name}さんの${dayLabel(cfg.startNum+j)}：年休・計年は土日祝に指定できません。`});setTab('roster');return;
   }
   if(!hydrated||loadError){setError('端末内データの読み込み・保存状態を確認してください。');return}
@@ -362,9 +393,14 @@ export default function Home(){
   w.onmessage=({data})=>{
    if(worker.current!==w)return;
    if(performance.now()-began>=seconds*1000){timeout();return;}
+   if(data.type==='confirmAnnual'){
+    releaseWorker();
+    setAnnualExtras(data.approved);
+    return;
+   }
    if(data.type==='verified'){verifiedOptions=data.rosters;return;}
    if(data.type==='progress'){
-    setProgress(data.phase==='search'?`配置候補を探索中 ${data.a} / ${data.b}`:`候補を割り当て・最終検証中 ${data.a} / ${data.b}`);
+    setProgress(data.phase==='annual'?'おまかせに必要な年休回数を確認中…':data.phase==='search'?`配置候補を探索中 ${data.a} / ${data.b}`:`候補を割り当て・最終検証中 ${data.a} / ${data.b}`);
     return;
    }
    void addAudit('runs',{id:crypto.randomUUID(),team:active.id,time:Date.now(),ms:performance.now()-began,engine:'HiGHS',cfg:input,data})
@@ -388,10 +424,10 @@ export default function Home(){
   };
   const previousRosters=cfg.rosterLocks&&structureMatches?rosters.filter(r=>r.verified!==false&&r.extraRestUses)
    .map(({values,extraRestUses})=>({values,extraRestUses})):undefined;
-  w.postMessage({cfg:input,previousRosters,reference:!target&&roster&&roster.verified!==false?roster.values:undefined});
+  w.postMessage({cfg:input,confirmAnnual:!target&&!approved,approved,previousRosters,reference:!target&&roster&&roster.verified!==false?roster.values:undefined});
  }
  function stop(){releaseWorker();setNotice('計算を中止しました。前回の勤務表を保持しています。')}
- function csv(){if(!validStart||!validDays||!roster||stale){setNotice('最新の設定で勤務表を作成してから出力してください。');return}let lines=[...(isReview?[['未成立・確認用勤務表（条件違反・不足あり）'],['確認事項',...(roster.issues||[]).map(flexibleRestDisplay)]]:[]),['班','氏名',...days.map(n=>iso(n))],...cfg.staff.map((p,i)=>[p.grp,p.name,...roster.values[i].map(v=>v==='年休'&&p.kind==='本務者'?'計年':v===FLEX_REST?FLEX_REST_LABEL:v)])];download(`${isReview?'未成立_確認用_':''}担務指定表_${active.name}_${iso(cfg.startNum)}_案${option+1}.csv`,'\uFEFF'+lines.map(r=>r.map(csvCell).join(',')).join('\r\n'),'text/csv;charset=utf-8')}
+ function csv(){if(!validStart||!validDays||!roster||stale){setNotice('最新の設定で勤務表を作成してから出力してください。');return}let lines=[...(isReview?[['未成立・確認用勤務表（条件違反・不足あり）'],['確認事項',...(roster.issues||[]).map(flexibleRestDisplay)]]:[]),['班','氏名',...days.map(n=>iso(n))],...cfg.staff.map((p,i)=>[p.grp,p.name,...roster.values[i].map(v=>v==='年休'&&p.kind==='本務者'?'計年':restLabelForDisplay(v))])];download(`${isReview?'未成立_確認用_':''}担務指定表_${active.name}_${iso(cfg.startNum)}_案${option+1}.csv`,'\uFEFF'+lines.map(r=>r.map(csvCell).join(',')).join('\r\n'),'text/csv;charset=utf-8')}
  function printRoster(){if(!validStart||!validDays||!roster||stale){setNotice('最新の設定で勤務表を作成してから出力してください。');return}setOutputPreview(true)}
  function resetView(){setOption(0);setTeam('すべての班');setScope(0);setInputTarget(null);setError('');setGenerationError(null);setRenameValue('')}
  function prepareBackup(text:string,name:string){
@@ -472,13 +508,13 @@ export default function Home(){
  <main>
  <div className="content" key={active.id}>
  {guideIndex!==null&&guideSteps[guideIndex].tab===tab&&<section className="settings-card guide-step">
-  <h2>手順 {guideIndex+1}/5　{guideSteps[guideIndex].title}</h2>
+  <h2>手順 {guideIndex+1}/{guideSteps.length}　{guideSteps[guideIndex].title}</h2>
   <p>{guideSteps[guideIndex].hint}</p>
   {tab==='settings'?<SettingsFieldGuide key={active.id+setting} setting={setting} index={fieldIndex} setIndex={setFieldIndex}
    onBack={guideIndex?()=>openGuideStep(guideIndex-1):undefined} onNext={()=>advanceGuide(guideIndex,false)}
-   onPass={()=>advanceGuide(guideIndex,true)} onList={()=>setHelp(true)}/>:tab==='roster'?<RosterButtonGuide weekLockReason={lockUnavailable||(!days.slice((scope>0?scope-1:0)*7,(scope>0?scope:1)*7).every(locked)?captureUnavailable:'')} index={fieldIndex} setIndex={setFieldIndex} onBack={()=>openGuideStep(3)} onFinish={pass=>advanceGuide(4,pass)} onList={()=>setHelp(true)}/>:<div className="guide-actions">
-   {guideIndex>0&&<button className="button secondary" onClick={()=>guideIndex===3&&fieldIndex===1?setFieldIndex(0):openGuideStep(guideIndex-1)}>戻る</button>}
-   <button className="button primary" onClick={()=>guideIndex===3&&fieldIndex===0&&cfg.staff.length?setFieldIndex(1):advanceGuide(guideIndex,false)}>{guideIndex===4?'ナビを終了':'次へ'}</button>
+   onPass={()=>advanceGuide(guideIndex,true)} onList={()=>setHelp(true)}/>:tab==='roster'?<RosterButtonGuide weekLockReason={lockUnavailable||(!days.slice((scope>0?scope-1:0)*7,(scope>0?scope:1)*7).every(locked)?captureUnavailable:'')} index={fieldIndex} setIndex={setFieldIndex} onBack={()=>openGuideStep(guideIndex-1)} onFinish={pass=>advanceGuide(guideIndex,pass)} onList={()=>setHelp(true)}/>:<div className="guide-actions">
+   {guideIndex>0&&<button className="button secondary" onClick={()=>guideIndex===hopeGuideIndex&&fieldIndex>0?setFieldIndex(fieldIndex-1):openGuideStep(guideIndex-1)}>戻る</button>}
+   <button className="button primary" onClick={()=>guideIndex===hopeGuideIndex?nextHopeStep():advanceGuide(guideIndex,false)}>{guideIndex===guideSteps.length-1?'ナビを終了':'次へ'}</button>
    <button className="button secondary" onClick={()=>advanceGuide(guideIndex,true)}>この手順をパス</button>
    <button className="button secondary" onClick={()=>setHelp(true)}>手順一覧・使い方</button>
   </div>}
@@ -487,7 +523,7 @@ export default function Home(){
  <section className="page-heading"><div><div className="eyebrow">PLAN WITH CARE</div><h1>{headline}<span className="title-dot">.</span></h1>{tab!=='roster'&&<p>{tab==='hope'?'休みたい日も、担当したい勤務も。一人ずつの希望を大切に。':'チームの働き方に合わせて、勤務表の土台を整えましょう。'}</p>}</div><div className="heading-actions"><button className="button secondary" data-roster-guide="print" onClick={printRoster}><Printer size={16}/> 印刷・PDF出力</button><button className="button secondary" data-roster-guide="csv" onClick={csv}><Download size={16}/> CSV出力</button><button className="button primary" disabled={busy||!hydrated||!!loadError} data-roster-guide="generate" onClick={run}>{busy?<LoaderCircle size={17} className="spin"/>:<Sparkles size={17}/>} {busy?'作成中…':'3案を自動作成'}</button></div></section>
  {loadError&&<div className="alert error"><div><p>{loadError}</p><div className="recovery-actions">{recoveryData!==undefined&&<button className="button secondary" onClick={()=>download('勤務表_保存データ退避.json',JSON.stringify(recoveryData,null,2),'application/json')}>保存データを退避</button>}<button className="button secondary" onClick={()=>window.location.reload()}>再読み込み</button><button className="button secondary" onClick={()=>{setTab('settings');setSetting('backup')}}>バックアップから復元</button></div></div></div>}
  {saveError&&<div className="alert error" role="alert"><div><p>{saveError}</p><div className="recovery-actions"><button type="button" className="button secondary" onClick={retrySave}>保存を再試行</button><button type="button" className="button secondary" onClick={exportBackup}>JSONを保存</button></div></div></div>}
- {error&&<div className="alert error"><AlertCircle size={19}/><div><strong>設定を確認してください</strong><pre>{error}</pre></div><button onClick={()=>setError('')} aria-label="閉じる"><X size={16}/></button></div>}
+ {error&&<div className="alert error"><AlertCircle size={19}/><div><strong>設定を確認してください</strong><pre>{flexibleRestDisplay(error)}</pre></div><button onClick={()=>setError('')} aria-label="閉じる"><X size={16}/></button></div>}
  {tab==='roster'&&!busy&&(generationError||(!stale&&isReview))&&
   <FailureSummary key={active.id} onApply={({cfg:next,roster:verified,label})=>{
    if(inputsDisabled||!verified.verified)return;
@@ -496,7 +532,7 @@ export default function Home(){
    setError('');setNotice('修正と検証済みの勤務表を反映しました。');
   }} cfg={cfg} diagnostic={failureDiagnostic} reason={generationError?.message??reviewReason} failureKind={generationError?generationError.failureKind:roster?.failureKind}
    onTrial={inputsDisabled?undefined:generate} onOpen={inputsDisabled?undefined:openRepairTarget} onDismiss={generationError?()=>setGenerationError(null):undefined}/>}
- {trial&&trial.team===active.id&&trial.base===JSON.stringify(cfg)&&<section className="settings-card"><h2>この変更で成立を確認しました</h2><p>{trial.label}</p>{trial.options.map((r,i)=><div key={i}><details><summary>案{i+1}の変更箇所</summary>{roster?r.values.map((row,p)=><p key={p}>{row.flatMap((value,d)=>value!==roster.values[p]?.[d]?[cfg.staff[p].name+' '+dayLabel(cfg.startNum+d)+' '+(roster.values[p]?.[d]??'空欄')+' → '+value]:[]).join('、')}</p>):'比較対象の勤務表はありません。'}</details><button onClick={()=>{setCfg(trial.cfg);setRosters(trial.options);setOption(i);setSnapshot(JSON.stringify(trial.cfg));setSummary('修正後の検証済み勤務表');setGenerationError(null);setTrial(null)}}>案{i+1}を反映</button></div>)}<button onClick={()=>setTrial(null)}>戻る</button></section>}
+ {trial&&trial.team===active.id&&trial.base===JSON.stringify(cfg)&&<section className="settings-card"><h2>この変更で成立を確認しました</h2><p>{flexibleRestDisplay(trial.label)}</p>{trial.options.map((r,i)=><div key={i}><details><summary>案{i+1}の変更箇所</summary>{roster?r.values.map((row,p)=><p key={p}>{row.flatMap((value,d)=>value!==roster.values[p]?.[d]?[cfg.staff[p].name+' '+dayLabel(cfg.startNum+d)+' '+restLabelForDisplay(roster.values[p]?.[d]??'空欄')+' → '+restLabelForDisplay(value)]:[]).join('、')}</p>):'比較対象の勤務表はありません。'}</details><button onClick={()=>{setCfg(trial.cfg);setRosters(trial.options);setOption(i);setSnapshot(JSON.stringify(trial.cfg));setSummary('修正後の検証済み勤務表');setGenerationError(null);setTrial(null)}}>案{i+1}を反映</button></div>)}<button onClick={()=>setTrial(null)}>戻る</button></section>}
  {busy&&<div className="alert"><LoaderCircle className="spin" size={19}/><div><strong>{progress}</strong><p>条件によって数分かかる場合があります。成立した案、または不成立箇所を示す確認用勤務表を作成します。</p></div><button className="button secondary" onClick={stop}>中止</button></div>}
  {!validStart&&<div className="alert error">勤務開始日は日曜日を選択してください。配置設定の開始日を修正してください。</div>}{!validDays&&<div className="alert error">作成期間は14～28日に設定してください。</div>}
  {tab==='roster'&&<><section className="stats-grid"><article><span className="stat-icon green"><Users size={19}/></span><div><label>登録職員</label><strong>{cfg.staff.length}<small>名</small></strong></div><span className="stat-caption">{active.name}</span></article><article><span className="stat-icon amber"><CalendarDays size={19}/></span><div><label>作成期間</label><strong>{validDays?nd:'—'}<small>日間</small></strong></div><span className="stat-caption">{dayLabel(cfg.startNum)} – {dayLabel(cfg.endNum)}</span></article><article><span className="stat-icon blue"><Leaf size={19}/></span><div><label>入力済みの希望</label><strong>{hopeCount}<small>件</small></strong></div><button data-roster-guide="hope" className="text-link" onClick={()=>setTab('hope')}>希望を入力 <ArrowUpRight size={14}/></button></article><article><span className="stat-icon violet"><ShieldCheck size={19}/></span><div><label>勤務表の状態</label><strong className="stat-state">{stale?'再作成待ち':roster?(isReview?'未成立・確認用':'検証済み'):'未作成'}</strong></div><span className="stat-caption">{stale?'設定が変更されています':`${rosters.length}案を比較できます`}</span></article></section>
@@ -516,11 +552,18 @@ export default function Home(){
   if(scope!==0&&scope!==i+1)return null;
   const target=days.slice(i*7,i*7+7),all=target.every(locked),partial=!all&&target.some(locked);
   return <th key={i} colSpan={target.length}><label data-roster-guide="week" className="week-lock"><input type="checkbox" checked={all} ref={node=>{if(node)node.indeterminate=partial}} aria-describedby={lockUnavailable||(!all&&!canCapture)?'week-lock-reason':undefined} disabled={!!lockUnavailable||(!all&&!canCapture)} aria-label={`第${i+1}週の配置を固定`} onChange={()=>toggleDates(target)}/>第{i+1}週</label></th>
- })}<th colSpan={5}>固定 {days.filter(locked).length}日</th></tr>
- <tr><th className="staff-col">職員名 <span>{people.length}名</span></th>{visible.map(({n,j})=>{let d=dateFromDay(n),w=d.getUTCDay();return <th key={j} className={cfg.hol.includes(n)||w===0?'sunday date-red-col':w===6?'saturday':''}><label data-roster-guide="day" className="day-lock"><b>{d.getUTCDate()}</b><span>{cfg.hol.includes(n)?'祝':'日月火水木金土'[w]}</span><input type="checkbox" checked={locked(n)} aria-label={dayLabel(n)+'の配置を固定'} disabled={busy||!hydrated||!!loadError||(!locked(n)&&!canCapture)} onChange={()=>toggleDates([n])}/></label></th>})}<th className="sum-col">勤務<br/>日数</th><th className="sum-col" title="作成期間全体の非番数">非番<br/>数</th><th className="sum-col" title="作成期間全体の週休数">週休<br/>数</th><th className="sum-col">年休<br/>計年</th><th className="sum-col" title="作成期間全体の特別休の取得日数">特別休<br/>数</th></tr></thead><tbody>{people.map(p=><tr key={p.i}><td className="staff-col"><span className={'person-avatar tone'+p.i%4}>{p.name.slice(0,1)}</span><div><b>{p.name}</b><small>{p.grp} <i>·</i> {p.kind||'指定なし'}</small>{roster&&<small>{(['廃休','買上'] as const).map(kind=>kind+Object.entries(roster.extraRestUses??{}).filter(([key,use])=>key.startsWith(p.i+':')&&use.kind===kind).length).join('・')}</small>}</div></td>{visible.map(({n,j})=>{let v=roster?.values[p.i]?.[j]||'',label=v==='年休'&&p.kind==='本務者'?'計年':v===FLEX_REST?FLEX_REST_LABEL:v,restLabel=roster?.extraRestLabels?.[p.i+':'+j];const pending=pendingCellLabel(p.i,j);return <td key={j} className={redDateColumn(n,cfg.hol)}><button disabled={busy||!hydrated||!!loadError} onClick={()=>setInputTarget({person:p.i,day:n})} data-roster-guide="cell" className={'duty-chip '+(pending?'pending-input ':'')+(roster?.issueCells?.[p.i+':'+j]?'review-cell ':'')+(cfg.duty.includes(v)&&!restLabel?'hope-auto':scheduleCellTone(v,!!restLabel))} title={`${p.name} ${dayLabel(n)} ${label}${pending?'／次回の指定：'+pending:''}：クリックで希望を指定`}>{pending?<span className="pending-stack"><span aria-hidden="true" className="pending-size">週休<br/>104</span><span className="pending-lines"><span>{[restLabel,label||'—'].filter(Boolean).join('・')}</span><strong>{pending}</strong></span></span>:<>{restLabel&&<>{restLabel}<br/></>}{label||'—'}{cfg.hope[p.i]?.[j]&&<i/>}</>}</button></td>})}<td className="sum-col count">{roster?.values[p.i]?.filter(v=>v&&!rest(v)).length??'—'}</td><td className="sum-col count muted">{roster?.values[p.i]?.filter(v=>v==='非番').length??'—'}</td><td className="sum-col count muted">{roster?.values[p.i]?.filter(v=>v==='週休').length??'—'}</td><td className="sum-col count muted">{roster?.values[p.i]?.filter(v=>v==='年休').length??'—'}</td><td className="sum-col count muted">{roster?.values[p.i]?.filter(v=>v==='特別休').length??'—'}</td></tr>)}</tbody><tfoot><tr className="reduced-duty-row"><th scope="row" className="staff-col">減区（担務）</th>{visible.map(({n,j})=>{const reduced=[...new Set(cfg.keqRaw.filter((r:any)=>r.num===n).flatMap((r:any)=>splitDutyAreas(r.areas)).filter((d:string)=>cfg.duty.includes(d)))];return <td key={j} className={redDateColumn(n,cfg.hol)} aria-label={`${iso(n)}の減区：${reduced.join('・')||'なし'}`}>{reduced.length?<div className="reduced-duty-list">{reduced.map(d=><span key={d}>{d}</span>)}</div>:<span className="muted">—</span>}</td>})}<td colSpan={5}/></tr><tr><td className="staff-col">勤務人数 / 必要担務</td>{visible.map(({n,j})=>{const required=new Set([...dutiesForDay(cfg,n).required,...cfg.extraRaw.filter((r:{num:number;dutyIndex?:number})=>r.num===n&&r.dutyIndex!=null).map((r:{dutyIndex?:number})=>r.dutyIndex)]).size;const count=roster?.values.filter(r=>r[j]&&!rest(r[j])&&r[j]!=='研修'&&r[j]!=='出張').length;const assigned=roster?.values.filter(r=>cfg.duty.includes(r[j])).length;return <td key={j} className={redDateColumn(n,cfg.hol)} title="勤務人数は担務・補助の合計です。出張・研修・休暇は集計対象外です。"><span className={stale?'muted':assigned===required?'coverage-ok':'coverage-bad'}>{count??'—'}<small>/{required}</small></span></td>})}<td colSpan={5}/></tr></tfoot></table></TableViewport>
+ })}<th colSpan={3}>固定 {days.filter(locked).length}日</th></tr>
+ <tr><th className="staff-col">職員名 <span>{people.length}名</span></th>{visible.map(({n,j})=>{let d=dateFromDay(n),w=d.getUTCDay();return <th key={j} className={cfg.hol.includes(n)||w===0?'sunday date-red-col':w===6?'saturday':''}><label data-roster-guide="day" className="day-lock"><b>{d.getUTCDate()}</b><span>{cfg.hol.includes(n)?'祝':'日月火水木金土'[w]}</span><input type="checkbox" checked={locked(n)} aria-label={dayLabel(n)+'の配置を固定'} disabled={busy||!hydrated||!!loadError||(!locked(n)&&!canCapture)} onChange={()=>toggleDates([n])}/></label></th>})}<th className="sum-col">勤務<br/>日数</th><th className="sum-col" style={{whiteSpace:"nowrap"}} title="作成期間全体の非番数／週休数">非番<br/>/<br/>週休</th><th className="sum-col" style={{whiteSpace:"nowrap"}} title="作成期間全体の年休・計年の合計日数／特休日数">年休計年<br/>/<br/>特休</th></tr></thead><tbody>{people.map(p=><tr key={p.i}><td className="staff-col"><span className={'person-avatar tone'+p.i%4}>{p.name.slice(0,1)}</span><div><b>{p.name}</b><small>{p.grp} <i>·</i> {p.kind||'指定なし'}</small>{roster&&<small>{(['廃休','買上'] as const).map(kind=>kind+Object.entries(roster.extraRestUses??{}).filter(([key,use])=>key.startsWith(p.i+':')&&use.kind===kind).length).join('・')}</small>}</div></td>{visible.map(({n,j})=>{let v=roster?.values[p.i]?.[j]||'',label=v==='年休'&&p.kind==='本務者'?'計年':restLabelForDisplay(v),restLabel=roster?.extraRestLabels?.[p.i+':'+j];const pending=pendingCellLabel(p.i,j);return <td key={j} className={redDateColumn(n,cfg.hol)}><button disabled={busy||!hydrated||!!loadError} onClick={()=>setInputTarget({person:p.i,day:n})} data-roster-guide="cell" className={'duty-chip '+(pending?'pending-input ':'')+(roster?.issueCells?.[p.i+':'+j]?'review-cell ':'')+(cfg.duty.includes(v)&&!restLabel?'hope-auto':scheduleCellTone(v,!!restLabel))} title={`${p.name} ${dayLabel(n)} ${label}${pending?'／次回の指定：'+pending:''}：クリックで希望を指定`}>{pending?<span className="pending-stack"><span aria-hidden="true" className="pending-size">週休<br/>104</span><span className="pending-lines"><span>{[restLabel,label||'—'].filter(Boolean).join('・')}</span><strong>{pending}</strong></span></span>:<>{restLabel&&<>{restLabel}<br/></>}{label||'—'}{cfg.hope[p.i]?.[j]&&<i/>}</>}</button></td>})}<td className="sum-col count">{roster?.values[p.i]?.filter(v=>v&&!rest(v)).length??'—'}</td><td className="sum-col count muted">
+ {roster?.values[p.i] ? ['非番','週休'].map(kind=>roster.values[p.i].filter(v=>v===kind).length).join('／') : '—'}
+</td><td className="sum-col count muted">
+ {roster?.values[p.i] ? [
+  roster.values[p.i].filter(v=>v==='年休'||v==='計年').length,
+  roster.values[p.i].filter(v=>v==='特別休').length
+ ].join('／') : '—'}
+</td></tr>)}</tbody><tfoot><tr className="reduced-duty-row"><th scope="row" className="staff-col">減区（担務）</th>{visible.map(({n,j})=>{const reduced=[...new Set(cfg.keqRaw.filter((r:any)=>r.num===n).flatMap((r:any)=>splitDutyAreas(r.areas)).filter((d:string)=>cfg.duty.includes(d)))];return <td key={j} className={redDateColumn(n,cfg.hol)} aria-label={`${iso(n)}の減区：${reduced.join('・')||'なし'}`}>{reduced.length?<div className="reduced-duty-list">{reduced.map(d=><span key={d}>{d}</span>)}</div>:<span className="muted">—</span>}</td>})}<td colSpan={3}/></tr><tr><td className="staff-col">勤務人数 / 必要担務</td>{visible.map(({n,j})=>{const required=new Set([...dutiesForDay(cfg,n).required,...cfg.extraRaw.filter((r:{num:number;dutyIndex?:number})=>r.num===n&&r.dutyIndex!=null).map((r:{dutyIndex?:number})=>r.dutyIndex)]).size;const count=roster?.values.filter(r=>r[j]&&!rest(r[j])&&r[j]!=='研修'&&r[j]!=='出張').length;const assigned=roster?.values.filter(r=>cfg.duty.includes(r[j])).length;return <td key={j} className={redDateColumn(n,cfg.hol)} title="勤務人数は担務・補助の合計です。出張・研修・休暇は集計対象外です。"><span className={stale?'muted':assigned===required?'coverage-ok':'coverage-bad'}>{count??'—'}<small>/{required}</small></span></td>})}<td colSpan={3}/></tr></tfoot></table></TableViewport>
  <div className="table-footer"><div className="legend"><span><i className="dot hope-rest"/>休日系</span><span><i className="dot hope-auto"/>担務</span><span><i className="dot hope-duty"/>補助</span><span><i className="dot hope-other"/>出張・研修</span><span><i className="dot hope-staffing-rest"/>買上・廃休</span></div><span className="small-hint">赤い下段は次回の指定です。セルを選ぶと編集できます</span></div></section>
- <section className="below-grid"><article className="validation-card"><div className="card-title"><ShieldCheck size={19}/><h3>配置ルールのチェック</h3><span className={'status-badge '+(stale?'pending':'')}>{stale?'再作成待ち':roster?(isReview?'未成立・要確認':'最終検証済み'):'未作成'}</span></div><div className="rule-list">{['希望休・固定勤を保持','年休・計年は土日に配置しない','通常は最大5連勤（増員対象の週内のみ6連勤）','必要担務の充足・担当可否を確認'].map(t=><div key={t}>{isReview?<AlertCircle size={16}/>:<CheckCheck size={16}/>} {isReview?'要確認：':''}{t}</div>)}</div><p className="muted fine">翌日の配慮・休日パターンは努力目標です。</p></article><article className="guide-card"><span className="eyebrow">YOUR NEXT STEP</span><h3>希望を入れて、<br/>もっとチームに合う勤務表へ。</h3><p>休みと担務を指定したら、3つの案を比べて選べます。</p><button className="text-link" onClick={()=>setTab('hope')}>希望休を入力する <ArrowUpRight size={16}/></button><Leaf className="guide-leaf" size={99}/></article></section>
- {roster&&<details className="diagnostics"><summary>作成結果・配慮の詳細 <ChevronDown size={14}/></summary><pre>{`${summary}${roster.leaveSummary||''}${roster.strongPriority?`\n優先度100：配置希望の反映 ${roster.strongPriority.matched}件｜回避希望に反する配置 ${roster.strongPriority.avoidedMisses}件`:''}${roster.pattern}${(roster.night||'').replace(/(^|\n)(夜の翌日配慮|遅番の配慮)(?=：)/g,'$1翌日の配慮')}${roster.extra}`.trimStart()}</pre></details>}</>}
+ <section className="below-grid"><article className="validation-card"><div className="card-title"><ShieldCheck size={19}/><h3>配置ルールのチェック</h3><span className={'status-badge '+(stale?'pending':'')}>{stale?'再作成待ち':roster?(isReview?'未成立・要確認':'最終検証済み'):'未作成'}</span></div><div className="rule-list">{['希望休・固定勤を保持','年休・計年は土日に配置しない','通常は最大5連勤（増員対象の週内のみ6連勤）','必要担務の充足・担当可否を確認'].map(t=><div key={t}>{isReview?<AlertCircle size={16}/>:<CheckCheck size={16}/>} {isReview?'要確認：':''}{t}</div>)}</div><p className="muted fine">翌日の配慮・休日パターンは努力目標です。</p></article></section>
+ {roster&&<details className="diagnostics"><summary>作成結果・配慮の詳細 <ChevronDown size={14}/></summary><pre>{flexibleRestDisplay(`${summary}${roster.leaveSummary||''}${roster.strongPriority?`\n優先度100：配置希望の反映 ${roster.strongPriority.matched}件｜回避希望に反する配置 ${roster.strongPriority.avoidedMisses}件`:''}${roster.pattern}${(roster.night||'').replace(/(^|\n)(夜の翌日配慮|遅番の配慮)(?=：)/g,'$1翌日の配慮')}${roster.extra}`.trimStart())}</pre></details>}</>}
  {tab==='hope'&&<section className="settings-card">
   <div className="section-title"><details className="section-help"><summary><h2>希望休・固定勤</h2><span className="section-help-arrow" aria-hidden="true">▶︎</span></summary>
    <p>職員のマスで希望休・固定勤・廃休・買上を、日付の見出しを開くと、その日の増員を登録できます。</p></details>
@@ -528,12 +571,12 @@ export default function Home(){
     count={hopeCount} team={active.name} from={iso(cfg.startNum)} to={iso(cfg.endNum)}
     reason={!hydrated?'データを読み込み中です。':loadError?'端末の保存状態を確認してください。':busy?'勤務表を作成中です。':!hopeCount?'クリアする入力はありません。':''} onClear={clearHopeInputs}/>
   </div>
-  <p className="unified-input-hint">日付をタップして増員を登録</p>
-  <div className="hope-legend" aria-label="指定内容の色分け"><span className="hope-rest">休日系</span><span className="hope-duty">担務・補助</span><span className="hope-other">出張・研修</span><span className="hope-auto">自動配置（未指定）</span></div>
+  <p className="unified-input-hint">日付をタップして配置の余裕を確認・増員を登録</p>
+  <div className="hope-legend" aria-label="指定内容の色分け"><span className="hope-rest">休日系</span><span className="hope-duty">担務・補助</span><span className="hope-other">出張・研修</span><span className="hope-staffing-rest">廃休・買上</span><span className="hope-auto">自動配置（未指定）</span></div>
   <UnifiedInputTable key={cfg.startNum+'-'+cfg.endNum} cfg={cfg} days={days} disabled={inputsDisabled} initialDay={inputTarget?.day}
-   guide={guideIndex===3&&!inputTarget?{index:fieldIndex,onNext:()=>fieldIndex===0&&cfg.staff.length?setFieldIndex(1):advanceGuide(3,false),onPass:()=>advanceGuide(3,true)}:undefined}
+   guide={guideIndex===hopeGuideIndex&&!inputTarget?{index:fieldIndex,onNext:nextHopeStep,onPass:()=>advanceGuide(hopeGuideIndex,true)}:undefined}
    roster={!stale&&roster?.verified!==false?roster:undefined}
-   onStaff={(person,day)=>setInputTarget({person,day})} onDay={day=>setInputTarget({day})}/>
+   onFullRest={setFullRest} onStaff={(person,day)=>setInputTarget({person,day})} onDay={day=>setInputTarget({day})}/>
   <section className="unified-extra-tools"><h3>増員の一括クリア・期間外の設定</h3>
    {adjustmentClearControl('extraRaw','増員（欠員を含む）',extraCounts.clearable)}
    {extraCounts.protected>0&&<p className="fine muted">勤務表を固定した日の設定 {extraCounts.protected} 件は一括クリアの対象外です。</p>}
@@ -557,10 +600,29 @@ export default function Home(){
  </fieldset>
  <section className="rest-count-settings" aria-labelledby="rest-count-heading">
   <h3 id="rest-count-heading">廃休買上回数</h3>
-  <div className="form-grid rest-count-fields">{(['廃休','買上'] as const).map(kind=><label key={kind}>{kind}の上限（1人あたり）
-   <input type="number" min="0" max={restLimits[kind]} step="1" inputMode="numeric" placeholder="おまかせ" value={cfg.restTargets?.[kind]==null?'':Math.min(cfg.restTargets[kind]!,restLimits[kind])} disabled={inputsDisabled}
-    onChange={e=>{const input=e.currentTarget;if(!input.validity.valid)return;const next={...cfg.restTargets};if(input.value==='')delete next[kind];else if(Number.isSafeInteger(input.valueAsNumber))next[kind]=input.valueAsNumber;field('restTargets',next)}}/>
-  </label>)}</div>
+  <p className="fine muted">作成期間全体での1人あたりの上限です。空欄はおまかせ、0回は使用しません。区分未指定の職員には、従来の共通設定が適用されます。</p>
+  {(['本務者','非常勤'] as const).map(staffKind=>{
+   const targets=restTargetsFor(cfg,staffKind);
+   return <fieldset className="rest-count-group" key={staffKind}>
+    <legend>{staffKind}</legend>
+    <div className="form-grid rest-count-fields">{(['廃休','買上'] as const).map(kind=><label key={kind}>{kind}の上限
+     <input aria-label={staffKind+'の'+kind+'の上限（1人あたり）'} type="number" min="0" max={restLimits[kind]} step="1" inputMode="numeric" placeholder="おまかせ"
+      value={targets[kind]==null?'':Math.min(targets[kind],restLimits[kind])} disabled={inputsDisabled}
+      onChange={e=>{
+       const input=e.currentTarget;
+       if(!input.validity.valid)return;
+       const value=input.value===''?undefined:input.valueAsNumber;
+       if(value!==undefined&&!Number.isSafeInteger(value))return;
+       edit(next=>{
+        const limits={...restTargetsFor(next,staffKind)};
+        if(value===undefined)delete limits[kind];
+        else limits[kind]=value;
+        next.restTargetsByStaffKind={...next.restTargetsByStaffKind,[staffKind]:limits};
+       });
+      }}/>
+    </label>)}</div>
+   </fieldset>;
+  })}
   {targetIssue(cfg)&&<p role="alert">{targetIssue(cfg)}</p>}
  </section>
  <div className="date-picker-pair"><DateListCalendar key={cfg.startNum} title="祝日" hint="勤務表で祝日として扱う日を選択します。" values={cfg.hol} startNum={cfg.startNum} onChange={v=>field('hol',v)}/><SupportCalendar key={active.id} cfg={cfg} disabled={inputsDisabled} onEdit={edit}/></div></div><div className="reduction-settings">
@@ -570,7 +632,7 @@ export default function Home(){
    {reductionCounts.protected>0&&<p className="fine muted">勤務表を固定した日の設定 {reductionCounts.protected} 件は一括クリアの対象外です。</p>}
   </div>
  </div><h3 className="subheading">優先度の強さ</h3><div className="form-grid">{(['d','a','h'] as const).map((k,q)=><label key={k}>{['入りたい担務','避けたい担務','補助'][q]}（1級 / 2級 / 3級）<div className="weight-row">{cfg.prioW[k].map((v,i)=><input aria-label={`${['入りたい担務','避けたい担務','補助'][q]} ${i+1}級の強さ`} aria-describedby={`priority-${k}-range`} type="number" min={1} max={100} step={1} key={i} value={k==='h'?v/50:v} onChange={e=>edit(n=>{n.prioW[k][i]=+e.target.value*(k==='h'?50:1)})}/>)}</div><small id={`priority-${k}-range`} className="priority-range">1〜100の整数。100は{k==='a'?'可能な限り避ける':k==='h'?'可能な限り配置（マイナスは回避）':'可能な限り配置'}。</small></label>)}</div></section>}
- {setting==='staff'&&<section data-guide-settings className="settings-card"><div className="section-title"><details className="section-help"><summary><h2>職員・担当可否（{cfg.staff.length} / {MAX_STAFF}人）</h2><span className="section-help-arrow" aria-hidden="true">▶︎</span></summary><p>「回数固定」を選ぶと、作成期間中の年休・計年を希望休や表固定の分も含めて指定回数にそろえます。年休は個人設定を優先し、標準の場合は基本設定の回数を使います。増員後も設定回数まで年休を優先し、担務の交代も含めて余剰要員を年休へ回します。増員・固定指定の補助は保護します。担当可否は空欄＝不可、0＝可能、1〜3＝入りたい、−1〜−3＝避けたい。休日パターンは年休・計年を含む作成期間全体の希望です。二連休はちょうど2日続く休みを、単休は休みが続かない配置を優先します。単休の間隔は基本設定で調整できます。</p></details><AlertDialog>
+ {setting==='staff'&&<section data-guide-settings className="settings-card"><div className="section-title"><details className="section-help"><summary><h2>職員・担当可否（{cfg.staff.length} / {MAX_STAFF}人）</h2><span className="section-help-arrow" aria-hidden="true">▶︎</span></summary><p>年休・計年は手入力と表固定の分を含めて数えます。「おまかせ」は週休・非番で足りない分を年休にします。手入力と合わせて設定を超えるときは、固定の有無にかかわらず作成前に確認します。年休は個人設定を優先し、標準の場合は基本設定の回数を使います。増員後も設定回数まで年休を優先し、担務の交代も含めて余剰要員を年休へ回します。増員・固定指定の補助は保護します。担当可否は空欄＝不可、0＝可能、1〜3＝入りたい、−1〜−3＝避けたい。休日パターンは年休・計年を含む作成期間全体の希望です。二連休はちょうど2日続く休みを、単休は休みが続かない配置を優先します。単休の間隔は基本設定で調整できます。</p></details><AlertDialog>
   <AlertDialogTrigger asChild><button type="button" className="button secondary" disabled={!canAddStaff}><Plus size={16}/>職員追加</button></AlertDialogTrigger>
   <AlertDialogContent className="delete-confirmation">
    <AlertDialogTitle>職員を追加しますか？</AlertDialogTitle>
@@ -580,7 +642,7 @@ export default function Home(){
     <AlertDialogAction disabled={!canAddStaff} onClick={addStaff}>追加する</AlertDialogAction>
    </AlertDialogFooter>
   </AlertDialogContent>
- </AlertDialog></div><TableViewport title="職員・担当可否の一覧（氏名列・見出し行固定）" className="staff-config-scroll"><table className="config-table"><thead><tr><th scope="col">氏名</th><th scope="col" className="staff-detail-column staff-group-column">班</th><th scope="col" className="staff-detail-column">区分</th><th scope="col" className="staff-detail-column">年休</th><th scope="col" className="staff-detail-column">休日パターン</th><th scope="col" className="staff-detail-column">翌日の配慮</th><th scope="col" className="staff-detail-column">補助</th>{cfg.duty.map(d=><th className="staff-duty-column" key={d}>{d}</th>)}<th>削除</th></tr></thead><tbody>{cfg.staff.map((p,i)=><tr key={i}><td><input aria-label={`職員${i+1}氏名`} value={p.name} onChange={e=>setStaff(i,'name',e.target.value)}/></td><td className="staff-detail-column staff-group-column"><input aria-label={`${p.name}の班`} value={active.name} readOnly title={active.name}/></td><td className="staff-detail-column"><select aria-label={`${p.name}の区分`} value={p.kind} onChange={e=>setStaff(i,'kind',e.target.value)}><option value="">指定なし</option><option>本務者</option><option>非常勤</option></select></td><td className="staff-detail-column"><select className="annual-leave-select" aria-label={`${p.name}の年休`} data-numeric-guide value={p.leave} onChange={e=>{const count=Number(e.target.value);edit(n=>{n.staff[i].leave=count;if(count<0)delete n.staff[i].leaveFixed})}}><option value={-1}>標準</option>{Array.from({length:21},(_,n)=>n).map(n=><option value={n} key={n}>{n}</option>)}</select><label className="annual-count-lock"><input type="checkbox" aria-label={`${p.name}の年休回数を固定`} checked={p.leaveFixed===true} onChange={e=>{const fixed=e.currentTarget.checked;edit(n=>{const person=n.staff[i];if(fixed){if(person.leave<0)person.leave=n.nLeave;person.leaveFixed=true}else delete person.leaveFixed})}}/>回数固定</label></td><td className="staff-detail-column"><select aria-label={`${p.name}の休日パターン`} value={p.pat} onChange={e=>setStaff(i,'pat',Number(e.target.value))}><option value={0}>指定なし</option><option value={1}>二連休</option><option value={2}>単休</option></select></td><td className="staff-detail-column"><select aria-label={`${p.name}の翌日の配慮`} value={p.nightAfter?'適用':'指定なし'} onChange={e=>setStaff(i,'nightAfter',e.target.value==='適用')}><option>指定なし</option><option>適用</option></select></td><td className="staff-detail-column"><select aria-label={`${p.name}の補助優先度`} data-numeric-guide value={p.hojo} onChange={e=>setStaff(i,'hojo',+e.target.value)}>{[-3,-2,-1,0,1,2,3].map(v=><option key={v}>{v}</option>)}</select></td>{cfg.duty.map((d,j)=><td className="staff-duty-column" key={j}><select className={p.ok[j]?'can-do':'cannot-do'} aria-label={`${p.name}の${d}担当可否・優先度`} data-numeric-guide value={p.ok[j]?p.pri[j]:'no'} onChange={e=>edit(n=>{n.staff[i].ok[j]=e.target.value!=='no';n.staff[i].pri[j]=e.target.value==='no'?0:+e.target.value})}><option value="no">—</option>{[-3,-2,-1,0,1,2,3].map(v=><option key={v}>{v}</option>)}</select></td>)}<td><button type="button" className="icon-btn" disabled={busy||!hydrated||!!loadError||cfg.staff.length<=1} title={cfg.staff.length<=1?'職員は1人以上残してください。':undefined} aria-label={`${p.name}を削除`} onClick={e=>requestDeletion('staff',i,e.currentTarget)}><X size={15}/></button></td></tr>)}</tbody></table></TableViewport></section>}
+ </AlertDialog></div><p className="fine">年休・計年は手入力を含む目標回数です。固定すると合計が設定回数に届かない場合は未成立になります。手入力と「おまかせ」に必要な年休が設定を超える場合は、作成前に確認します。</p>{annualWarnings.map((message,i)=><p key={i} role="status" className="info-box">{message}</p>)}<TableViewport title="職員・担当可否の一覧（氏名列・見出し行固定）" className="staff-config-scroll"><table className="config-table"><thead><tr><th scope="col">氏名</th><th scope="col" className="staff-detail-column staff-group-column">班</th><th scope="col" className="staff-detail-column">区分</th><th scope="col" className="staff-detail-column">年休</th><th scope="col" className="staff-detail-column">休日パターン</th><th scope="col" className="staff-detail-column">翌日の配慮</th><th scope="col" className="staff-detail-column">補助</th>{cfg.duty.map(d=><th className="staff-duty-column" key={d}>{d}</th>)}<th>削除</th></tr></thead><tbody>{cfg.staff.map((p,i)=><tr key={i}><td><input aria-label={`職員${i+1}氏名`} value={p.name} onChange={e=>setStaff(i,'name',e.target.value)}/></td><td className="staff-detail-column staff-group-column"><input aria-label={`${p.name}の班`} value={active.name} readOnly title={active.name}/></td><td className="staff-detail-column"><select aria-label={`${p.name}の区分`} value={p.kind} onChange={e=>setStaff(i,'kind',e.target.value)}><option value="">指定なし</option><option>本務者</option><option>非常勤</option></select></td><td className="staff-detail-column"><select className="annual-leave-select" aria-label={`${p.name}の年休`} data-guide-number="annual" data-numeric-guide value={p.leave} onChange={e=>{const count=Number(e.target.value);edit(n=>{n.staff[i].leave=count;if(count<0)delete n.staff[i].leaveFixed})}}><option value={-1}>標準</option>{Array.from({length:21},(_,n)=>n).map(n=><option value={n} key={n}>{n}</option>)}</select><label className="annual-count-lock"><input type="checkbox" aria-label={`${p.name}の年休回数を固定`} checked={p.leaveFixed===true} onChange={e=>{const fixed=e.currentTarget.checked;edit(n=>{const person=n.staff[i];if(fixed){if(person.leave<0)person.leave=n.nLeave;person.leaveFixed=true}else delete person.leaveFixed})}}/>回数固定</label></td><td className="staff-detail-column"><select aria-label={`${p.name}の休日パターン`} value={p.pat} onChange={e=>setStaff(i,'pat',Number(e.target.value))}><option value={0}>指定なし</option><option value={1}>二連休</option><option value={2}>単休</option></select></td><td className="staff-detail-column"><select aria-label={`${p.name}の翌日の配慮`} value={p.nightAfter?'適用':'指定なし'} onChange={e=>setStaff(i,'nightAfter',e.target.value==='適用')}><option>指定なし</option><option>適用</option></select></td><td className="staff-detail-column"><select aria-label={`${p.name}の補助優先度`} data-guide-number="support" data-numeric-guide value={p.hojo} onChange={e=>setStaff(i,'hojo',+e.target.value)}>{[-3,-2,-1,0,1,2,3].map(v=><option key={v}>{v}</option>)}</select></td>{cfg.duty.map((d,j)=><td className="staff-duty-column" key={j}><select className={p.ok[j]?'can-do':'cannot-do'} aria-label={`${p.name}の${d}担当可否・優先度`} data-guide-number="duty" data-numeric-guide value={p.ok[j]?p.pri[j]:'no'} onChange={e=>edit(n=>{n.staff[i].ok[j]=e.target.value!=='no';n.staff[i].pri[j]=e.target.value==='no'?0:+e.target.value})}><option value="no">—</option>{[-3,-2,-1,0,1,2,3].map(v=><option key={v}>{v}</option>)}</select></td>)}<td><button type="button" className="icon-btn" disabled={busy||!hydrated||!!loadError||cfg.staff.length<=1} title={cfg.staff.length<=1?'職員は1人以上残してください。':undefined} aria-label={`${p.name}を削除`} onClick={e=>requestDeletion('staff',i,e.currentTarget)}><X size={15}/></button></td></tr>)}</tbody></table></TableViewport></section>}
  {setting==='duty'&&<section data-guide-settings className="settings-card"><div className="section-title"><details className="section-help"><summary><h2>曜日別の配置担務</h2><span className="section-help-arrow" aria-hidden="true">▶︎</span></summary><p>チェックした担務に1人ずつ配置します。曜日を追加すると、平日共通の設定をその曜日だけ上書きできます。祝日は曜日より優先します。担務は最大{MAX_DUTIES}種類まで登録できます（現在{cfg.duty.length}種類）。</p></details><AlertDialog>
   <AlertDialogTrigger asChild><button type="button" className="button secondary" disabled={!canAddDuty}><Plus size={16}/>担務追加</button></AlertDialogTrigger>
   <AlertDialogContent className="delete-confirmation">
@@ -606,25 +668,25 @@ export default function Home(){
    <button type="button" className="weekday-remove" aria-label={weekdayLabel(day)+'を平日共通に戻す'} onClick={()=>edit(n=>{delete n.weekdayDuties?.[day]})}>共通に戻す</button>
   </th>
  ))}<th>土曜日</th><th>日曜日</th><th>祝日</th><th>操作</th></tr></thead><tbody>{cfg.duty.map((d,i)=><tr key={i}><td><input aria-label={`担務${i+1}名称`} value={d} onChange={e=>edit(n=>{n.duty[i]=e.target.value})}/></td>{(['wd',...weekdayOptions.filter(day=>cfg.weekdayDuties?.[day]),'sat','sun','holDuty'] as const).map(k=><td key={k}><input type="checkbox" aria-label={`${d} ${typeof k==='number'?weekdayLabel(k):k}に配置`} checked={typeof k==='number'?!!cfg.weekdayDuties?.[k]?.[i]:cfg[k][i]} onChange={e=>edit(n=>{const flags=typeof k==='number'?n.weekdayDuties?.[k]:n[k];if(flags)flags[i]=e.target.checked})}/></td>)}<td><button type="button" className="duty-delete" disabled={busy||!hydrated||!!loadError||cfg.duty.length<=1} aria-label={`担務「${d}」を削除`} title={cfg.duty.length<=1?'担務は1種類以上残してください。':`担務「${d}」を削除`} onClick={e=>requestDeletion('duty',i,e.currentTarget)}>削除</button></td></tr>)}</tbody></table></TableViewport>{cfg.duty.length<=1&&<p className="fine muted">担務は1種類以上残してください。</p>}{deletedDuty&&deletedDuty.teamId===active.id&&deletedDuty.after===JSON.stringify(cfg)&&<div className="duty-undo"><span>「{deletedDuty.name}」を削除しました。</span><button type="button" className="button secondary" disabled={busy||!hydrated||!!loadError} onClick={undoDuty}><RotateCcw size={15}/>削除を元に戻す</button></div>}</section>}
- {setting==='next-day'&&<section className="settings-card">
+ {setting==='next-day'&&<section className="settings-card" data-guide-settings>
   <div className="section-title">
    <details className="section-help">
     <summary><h2>翌日の配慮</h2><span className="section-help-arrow" aria-hidden="true">▶︎</span></summary>
     <p>元の担務ごとに、翌日の候補となる担務を選びます。休みは配置条件に応じて自動で候補になります。「職員・担当可否」で「適用」にした職員が対象です。</p>
    </details>
-   <button type="button" className="button secondary" disabled={busy||!hydrated||!!loadError||nextRuleDuty<0}
+   <button type="button" className="button secondary" data-next-guide="配慮を追加" disabled={busy||!hydrated||!!loadError||nextRuleDuty<0}
     onClick={()=>edit(n=>{n.nextDayRules=[...nextDayRulesFor(n.duty,n.nextDayRules),{after:nextRuleDuty,next:[]}]})}><Plus size={16}/>配慮を追加</button>
   </div>
   {!nextDayRules.length&&<p className="empty-text">翌日の配慮は未設定です。</p>}
   <div className="next-day-rules">{nextDayRules.map((rule,i)=><div className="next-day-rule" key={i}>
    <div className="next-day-header">
-    <label>元の担務<select value={rule.after} disabled={busy||!hydrated||!!loadError} onChange={e=>{
+    <label data-next-guide="元の担務">元の担務<select value={rule.after} disabled={busy||!hydrated||!!loadError} onChange={e=>{
      const after=Number(e.target.value);
      edit(n=>{n.nextDayRules=nextDayRulesFor(n.duty,n.nextDayRules).map((r,index)=>index===i?{...r,after}:r)});
     }}>{cfg.duty.map((name,index)=><option key={index} value={index} disabled={index!==rule.after&&nextDayRules.some(other=>other.after===index)}>{dutyLabel(name,index)}</option>)}</select></label>
     <button type="button" className="duty-delete" disabled={busy||!hydrated||!!loadError} aria-label={`${dutyLabel(cfg.duty[rule.after],rule.after)}の翌日の配慮を削除`} onClick={e=>requestDeletion('nextDayRules',i,e.currentTarget)}>削除</button>
    </div>
-   <fieldset disabled={busy||!hydrated||!!loadError}>
+   <fieldset data-next-guide="翌日の担務" disabled={busy||!hydrated||!!loadError}>
     <legend>翌日の担務</legend>
     <div className="next-day-choices">{cfg.duty.map((name,index)=><label key={index}>
      <input type="checkbox" checked={rule.next.includes(index)} onChange={e=>{
@@ -677,6 +739,24 @@ export default function Home(){
  <div className="topbar"><span>GitHub Pages版 <ChevronRight size={14}/> <b>{headline}</b></span><div><button className="button secondary" disabled={busy||!hydrated} onClick={()=>setTab('audit')}>修正・検証</button><span className="save-indicator"><i/>{loadError||saveError?'保存できません':hydrated?(saved?'この端末に保存済み':'保存中…'):'読み込み中…'}</span><button className="icon-btn" aria-label="使い方ナビ" aria-pressed={guideActive} onClick={()=>setHelp(true)}><HelpCircle size={19}/></button><span className="avatar">S</span></div></div>
  </main>
  <div id="guide-dock"/>
+ <AlertDialog open={annualExtras!==null} onOpenChange={open=>{if(!open)setAnnualExtras(null)}}>
+  <AlertDialogContent className="delete-confirmation annual-confirmation">
+   <AlertDialogTitle>年休・計年の設定確認</AlertDialogTitle>
+   <AlertDialogDescription>希望休を優先すると年休・計年が設定回数を超えます。「おまかせ」は週休・非番で足りない分だけ年休にします。今回だけ次の回数で作成しますか？</AlertDialogDescription>
+   <div className="annual-overrides">
+    <table aria-label="年休・計年が設定を超える職員">
+     <thead><tr><th scope="col">職員名</th><th scope="col">設定</th><th scope="col">必要回数</th></tr></thead>
+     <tbody>{annualOverrides.map(({name,target,required})=><tr key={name}>
+      <th scope="row">{name}</th><td>{target}回</td><td><strong>{required}回</strong><span>（＋{required-target}回）</span></td>
+     </tr>)}</tbody>
+    </table>
+   </div>
+   <AlertDialogFooter>
+    <AlertDialogCancel onClick={()=>{setGuideIndex(null);setTab('settings');setSetting('staff')}}>設定に戻る</AlertDialogCancel>
+    <AlertDialogAction disabled={busy} onClick={()=>{if(annualExtras)generate(undefined,annualExtras)}}>{annualExtras?.some(n=>n>0)?'希望休を優先して作成':'手入力を優先して作成'}</AlertDialogAction>
+   </AlertDialogFooter>
+  </AlertDialogContent>
+ </AlertDialog>
  <AlertDialog open={!!pendingBackup} onOpenChange={open=>{if(!open)setPendingBackup(null)}}>
   <AlertDialogContent className="delete-confirmation">
    <AlertDialogTitle>全班のバックアップを復元しますか？</AlertDialogTitle>
@@ -706,13 +786,13 @@ export default function Home(){
    </AlertDialogFooter>
   </AlertDialogContent>
  </AlertDialog>
- {notice&&<div className="toast" role="status"><Check size={18}/>{notice}<button aria-label="通知を閉じる" onClick={()=>setNotice('')}><X size={15}/></button></div>}
+ {notice&&<div className="toast" role="status"><Check size={18}/>{flexibleRestDisplay(notice)}<button aria-label="通知を閉じる" onClick={()=>setNotice('')}><X size={15}/></button></div>}
  {inputTarget&&<Dialog open onOpenChange={open=>{if(!open)setInputTarget(null)}}>
   <DialogContent className="unified-input-dialog" showCloseButton={false}>
-   <DialogTitle className="sr-only">{inputTarget.person===undefined?'日付の増員設定':'職員の入力'}</DialogTitle>
+   <DialogTitle className="sr-only">{inputTarget.person===undefined?'日ごとの配置チェック・増員設定':'職員の入力'}</DialogTitle>
    <DialogDescription className="sr-only">{iso(inputTarget.day)}の設定</DialogDescription>
    <button type="button" className="modal-close icon-btn" aria-label="閉じる" onClick={()=>setInputTarget(null)}><X size={20}/></button>
-   {guideIndex===3&&tab==='hope'&&<InputDialogGuide key={inputTarget.day+':'+inputTarget.person}/>}
+   {guideIndex===hopeGuideIndex&&tab==='hope'&&<InputDialogGuide key={inputTarget.day+':'+inputTarget.person}/>}
    {inputTarget.person===undefined?<DayStaffingDialog key={inputTarget.day} cfg={cfg} day={inputTarget.day} disabled={inputsDisabled}
     onSave={(values,index)=>{
      if(inputsDisabled)return;
@@ -740,7 +820,7 @@ export default function Home(){
       });
       setInputTarget(null);
      }}
-     onRest={(kind,dutyIndex,restSourceNum,index)=>{
+     onRest={(kind,duty,restSourceNum,index)=>{
       if(inputsDisabled)return;
       const {day,person}=inputTarget;
       if(person===undefined)return;
@@ -748,7 +828,10 @@ export default function Home(){
        if(n.rosterLocks?.[day]?.length)return;
        const name=n.staff[person].name;
        const before=index===undefined?undefined:n.extraRaw[index];
-       const row:StaffingEntry={row:before?.row??nextStaffingRow(n.extraRaw),num:day,count:1,name,mode:'extra',kind,dutyIndex,restSourceNum,fromStaffCell:true};
+       const assignment=duty==='補助'
+        ? {supportSlot:before?.supportSlot??nextSupportSlot(n.extraRaw,day)}
+        : {dutyIndex:duty};
+       const row:StaffingEntry={row:before?.row??nextStaffingRow(n.extraRaw),num:day,count:1,name,mode:'extra',kind,...assignment,restSourceNum,fromStaffCell:true};
        setHopeValue(n,person,day-n.startNum,'');
        if(index===undefined)n.extraRaw.push(row);
        else n.extraRaw[index]=row;
@@ -761,6 +844,6 @@ export default function Home(){
  </Dialog>}
  {help&&<div className="modal-backdrop" onClick={()=>setHelp(false)}><section className="modal help-modal" role="dialog" aria-modal="true" aria-label="使い方ナビ" onClick={e=>e.stopPropagation()}><button className="modal-close icon-btn" aria-label="閉じる" onClick={()=>setHelp(false)}><X size={20}/></button><h2>使い方ナビ</h2><p>始めたい手順を選んでください。入力済みの手順はパスできます。</p>
  <ol className="guide-list">{guideSteps.map((step,i)=><li key={step.title}><button className="button secondary" onClick={()=>openGuideStep(i)}>{step.title}{passed.includes(i)?'（パス済み）':''}</button></li>)}</ol>
- <details><summary>詳しい使い方</summary><div className="info-box"><ShieldCheck size={18}/><span>端末内保存：職員・希望休・勤務表はIndexedDBに保存します。勤務データの送信・自動同期はありません。</span></div><ol><li><b>配置設定を確認</b><p>画面上部で班を選びます。すべての設定・希望休・勤務表は班ごとに保存されます。「職員・担当可否」で、職員ごとに休日パターンを「指定なし」「二連休」「単休」から選べます。作成期間と曜日別の配置担務を設定し、祝日を登録します。</p><p>「配置設定 → 基本設定」の「廃休買上回数」は、作成期間全体を通じて職員1人に配置できる上限です。必要な分だけ配置し、同じ回数で成立する場合は廃休を買上より優先します。空欄はおまかせ、0回は使用しません。</p><p>職員指定・固定済みの分を含めて集計します。種類別の回数を均等にし、同条件なら合計回数が少ない職員を優先します。</p></li><li><b>希望休を入力</b><p>希望する休みや固定勤務を選択します。</p><div className="info-box"><Leaf size={18}/><span>「{FLEX_REST_LABEL}」は日付を指定して休みの種類を自動で決めます。平日は同じ週の振替休を優先し、必要に応じて設定日数内で年休・計年を使います。<br/>「非番・週休」を平日に指定すると、その週の土曜・日曜への振替出勤が必要です。日曜日には非番を配置しません。日曜日以外の祝日に「非番」を指定した週は、その日だけを非番とします。印刷・PDFは上段「祝日休」、下段「非番」で表示します。年休は土日祝に指定できません。特別休は指定した日にだけ配置します。非番を特別休に変更した場合は計年・年休を非番へ、週休を特別休に変更した場合は同じ週の非番を週休へ、計年・年休を非番へ振り替えます（日付指定済みの年休も対象。同じ週を優先）。振り替えた年休は補充しません。</span></div></li><li><b>3案を自動作成して比較</b><p>条件を満たした案を表示します。不成立の場合も、新しい確認用勤務表と不足・条件違反を表示します。異なる案が3件に満たない場合もあります。CSV出力・印刷で活用できます。</p></li></ol><div className="info-box">翌日の配慮は努力目標です。適用職員について、元の担務の翌日に、選んだ担務または休みを優先します。担当可否・必要担務・固定指定を優先します。</div><p className="fine muted">自動保存はこのブラウザのみ。設定の「保存・バックアップ」からJSONを保存すると、別の端末へ移せます。</p></details></section></div>}
+ <details><summary>詳しい使い方</summary><div className="info-box"><ShieldCheck size={18}/><span>端末内保存：職員・希望休・勤務表はIndexedDBに保存します。勤務データの送信・自動同期はありません。</span></div><ol><li><b>配置設定を確認</b><p>画面上部で班を選びます。すべての設定・希望休・勤務表は班ごとに保存されます。「職員・担当可否」で、職員ごとに休日パターンを「指定なし」「二連休」「単休」から選べます。作成期間と曜日別の配置担務を設定し、祝日を登録します。</p><p>「配置設定 → 基本設定」の「廃休買上回数」は、本務者・非常勤別に、作成期間全体を通じて職員1人に配置できる上限を設定します。空欄はおまかせです。増員指定がなくても通常勤務で足りない分だけ補い、同じ回数で成立する場合は廃休を買上より優先します。0回にした種類は使いません。</p><p>職員指定・固定済みの分を含めて集計します。種類別の回数を均等にし、同条件なら合計回数が少ない職員を優先します。</p></li><li><b>希望休を入力</b><p>希望する休みや固定勤務を選択します。</p><div className="info-box"><Leaf size={18}/><span>「{FLEX_REST_LABEL}」は日付を指定して休みの種類を自動で決めます。平日は同じ週の振替休を優先し、必要に応じて設定日数内で年休・計年を使います。<br/>「非番・週休」を平日に指定すると、その週の土曜・日曜への振替出勤が必要です。日曜日には非番を配置しません。日曜日以外の祝日に「非番」を指定した週は、その日だけを非番とします。印刷・PDFは上段「祝休」、下段「非番」で表示します。年休は土日祝に指定できません。冬休・夏休は月曜〜金曜（祝日を含む）に指定できます。年休の回数には含みません。特休は指定した日にだけ配置します。非番を特休に変更した場合は計年・年休を非番へ、週休を特休に変更した場合は同じ週の非番を週休へ、計年・年休を非番へ振り替えます。振替には同じ週を優先し、手入力した年休・計年は指定日に残します。</span></div></li><li><b>3案を自動作成して比較</b><p>条件を満たした案を表示します。不成立の場合も、新しい確認用勤務表と不足・条件違反を表示します。異なる案が3件に満たない場合もあります。CSV出力・印刷で活用できます。</p></li></ol><div className="info-box">翌日の配慮は努力目標です。適用職員について、元の担務の翌日に、選んだ担務または休みを優先します。担当可否・必要担務・固定指定を優先します。</div><p className="fine muted">自動保存はこのブラウザのみ。設定の「保存・バックアップ」からJSONを保存すると、別の端末へ移せます。</p></details></section></div>}
  </div>{validStart&&validDays&&roster&&!stale&&<div className={outputPreview?'output-preview':'output-hidden'}>{outputPreview&&<div className="output-controls"><b>{isReview?'未成立・確認用勤務表':'担務指定表'}・印刷プレビュー（A4横）</b><span>PDF保存は印刷画面で「PDFに保存」を選択</span><button className="button primary" onClick={()=>window.print()}>印刷・PDF保存</button><button className="button secondary" onClick={()=>setOutputPreview(false)}>閉じる</button></div>}<RosterPrint cfg={cfg} roster={roster} team={active.name} option={option}/></div>}</>
 }

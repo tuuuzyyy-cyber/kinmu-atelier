@@ -1,10 +1,23 @@
-import {dutiesForDay, dutyFlagsForDay, FLEX_REST, supportTargetFor} from '../roster-rules.mjs';
+import {allowsPeriodRest,restKinds,restTargetsFor} from './rest-targets.mjs';
+import {SEASONAL_LEAVE,dutiesForDay, dutyFlagsForDay, FLEX_REST, supportTargetFor} from '../roster-rules.mjs';
 
-export const REST = ['非番', '週休', '祝日休', '年休', '特別休'];
+export const REST = ['非番', '週休', '祝日休', '年休', '特別休', ...SEASONAL_LEAVE];
 export const OTHER_WORK = ['研修', '出張'];
 export const SUPPORT = '補助';
 export const weekdayOf = date => new Date(date * 86400000).getUTCDay();
 export const annualTarget = (cfg, person) => person.leave >= 0 ? person.leave : cfg.nLeave;
+
+export const isAnnualLeave = value => value === '年休' || value === '計年';
+
+// Explicit dates count first. The solver determines the minimum extra leave for flexible requests.
+export function annualPlan(cfg,p,values=[]) {
+ const person=cfg.staff[p];
+ const target=annualTarget(cfg,person);
+ const days=cfg.endNum-cfg.startNum+1;
+ const manual=(cfg.hope[p]??[]).slice(0,days).filter(isAnnualLeave).length;
+ const flexible=values.filter((v,d)=>isAnnualLeave(v)&&cfg.hope[p]?.[d]===FLEX_REST).length;
+ return {target,manual,limit:Math.max(target,manual+flexible)};
+}
 
 // 平日に非番・週休を指定する場合の、従来方式と同じ担当可否の条件。
 export function canRequestSubstituteRest(cfg,person) {
@@ -25,7 +38,7 @@ export function supportsOptimization(cfg) {
  for(const [date,cells] of Object.entries(cfg.rosterLocks??{})){
   if(+date<cfg.startNum||+date>cfg.endNum)continue;
   if(cells.some(c=>
-   ![...cfg.duty,SUPPORT,'週休','非番','祝日休','年休','計年','研修','出張','特別休'].includes(c.value)))return false;
+   ![...cfg.duty,SUPPORT,...REST,'計年',...OTHER_WORK].includes(c.value)))return false;
 
  }
  if(cfg.extraRaw.some(row=>row.num>=cfg.startNum&&row.num<=cfg.endNum&&
@@ -87,7 +100,10 @@ export function weeklyRestShortage(cfg,days) {
    }).length;
    capacity+=Math.min(possible,requested.filter(v=>[FLEX_REST,'非番','週休'].includes(v)).length);
   }
-  capacity+=cfg.staff.length*(Number(cfg.restTargets?.廃休>0)+Number(cfg.restTargets?.買上>0));
+  for(const person of cfg.staff) {
+   const targets=restTargetsFor(cfg,person.kind);
+   capacity+=restKinds.filter(kind=>allowsPeriodRest(targets,kind)).length;
+  }
   capacity+=week.reduce((sum,day)=>sum+day.autoSlots+day.supportSlots,0);
   if(required>capacity)return '第'+(start/7+1)+'週：同じ週に必要な振替休'+required+'人日に対し、確保できるのは最大'+Math.max(0,capacity)+'人日です（'+(required-Math.max(0,capacity))+'人日不足）。';
  }

@@ -1,5 +1,6 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
+import {flexibleRestDisplay} from '../public/roster-rules.mjs';
 import type {Config} from './staffing-input-rules';
 
 import type {Roster} from '../lib/roster-types';
@@ -29,5 +30,5 @@ export default function RepairDiagnosis({cfg,preferred,onApply}:{onApply:(repair
    w.postMessage({cfg,preferred});
   }catch{finish('診断を開始できませんでした。')}
  }
- return <div><button type="button" className="button secondary" onClick={running?()=>finish('診断を中止しました。'):start}>{running?'診断を中止':'原因を絞り込む'}</button><p role="status">{message||'希望休・固定勤を1件、次に2件解除して試算します。'}</p>{repairs.map((repair,i)=><div key={i}><strong>案{i+1}（{repair.count}件変更）</strong><p>{repair.label}</p><button type="button" className="button primary" onClick={()=>onApply(repair)}>この案を反映</button></div>)}</div>;
+ return <div><button type="button" className="button secondary" onClick={running?()=>finish('診断を中止しました。'):start}>{running?'診断を中止':'原因を絞り込む'}</button><p role="status">{flexibleRestDisplay(message)||'年休の固定回数を確認し、回数固定や希望休・固定勤を見直すと成立するか試算します。'}</p>{repairs.map((repair,i)=><div key={i}><strong>案{i+1}（{repair.count}件変更）</strong><p>{flexibleRestDisplay(repair.label)}</p><button type="button" className="button primary" onClick={()=>onApply(repair)}>この案を反映</button></div>)}</div>;
 }

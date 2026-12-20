@@ -1,7 +1,7 @@
 import RepairDiagnosis,{type VerifiedRepair} from './repair-diagnosis';
 import {AlertCircle} from 'lucide-react';
 import {dateFromDay} from '../lib/roster-dates';
-import {FLEX_REST,flexibleRestDisplay} from '../public/roster-rules.mjs';
+import {SEASONAL_LEAVE,FLEX_REST,flexibleRestDisplay} from '../public/roster-rules.mjs';
 import {type FailureDiagnostic} from './failure-table';
 import {type Config} from './staffing-input-rules';
 import type {FailureKind} from '../lib/roster-types';
@@ -31,7 +31,7 @@ export default function FailureSummary({cfg,diagnostic,reason,failureKind,onTria
  const requested=first&&only?(cfg.rosterLocks?.[first.num]?.find(entry=>entry.name===only.staff.name)?.value
   ??cfg.hope[only.p]?.[first.num-cfg.startNum]):undefined;
  const blockedByRequest=requested&&(
-  [FLEX_REST,'特別休','年休','計年','非番','週休','祝日休','補助','研修','出張'].includes(requested)
+  [FLEX_REST,...SEASONAL_LEAVE,'特別休','年休','計年','非番','週休','祝日休','補助','研修','出張'].includes(requested)
   || (cfg.duty.includes(requested)&&requested!==first?.duty)
  );
  return <section className="generation-failure" role="status">
@@ -41,7 +41,7 @@ export default function FailureSummary({cfg,diagnostic,reason,failureKind,onTria
    {findings.length>0&&<ul className="repair-findings" aria-label="確認できた不成立箇所">
     {findings.map(({day,message,targets},i)=><li key={day+':'+i}>
      <strong>{repairDateLabel(day)}</strong>
-     <p>{message}</p>
+     <p>{flexibleRestDisplay(message)}</p>
      {onTrial&&targets.map(t=><button key={t.day+':'+t.person} onClick={()=>onTrial(t)}>{repairDateLabel(t.day)} {cfg.staff[t.person].name}さんを自動配置にして試す（未検証）</button>)}
      {onOpen&&targets.length>0&&<div className="repair-actions">{targets.map(target=>
       <button key={target.day+':'+target.person} type="button" className="button secondary" onClick={()=>onOpen(target)}>

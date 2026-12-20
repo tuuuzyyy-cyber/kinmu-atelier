@@ -1,4 +1,4 @@
-import {resolveAutoDutyRows, dutiesForDay, dutyFlagsForDay, splitDutyAreas, FLEX_REST, FLEX_REST_LABEL, flexibleRestDisplay, nextDayRulesFor, validNextDayRules, supportTargetFor} from './roster-rules.mjs';
+import {SEASONAL_LEAVE,canRequestSeasonalLeave,resolveAutoDutyRows, dutiesForDay, dutyFlagsForDay, splitDutyAreas, FLEX_REST, FLEX_REST_LABEL, flexibleRestDisplay, nextDayRulesFor, validNextDayRules, supportTargetFor} from './roster-rules.mjs';
 
 // Browser-only scheduling engine. No embedded staff or roster data.
 var SHEET_SET = '設定';
@@ -535,7 +535,7 @@ function prepare(cfg, requestedHope = cfg.hope, retainedExtra = new Map()) {
   if (NP === 0) return '職員の氏名が入力されていません。';
   // 同名担務は固定指定・集計を曖昧にする。休み等の予約語も担務名には使わない。
   var dutyNamesSeen = Object.create(null);
-  var reservedDutyNames = [FLEX_REST, FLEX_REST_LABEL, '特別休', '年休', '計年', '非番', '週休', '祝日休', '補助'].concat(OTHER_WORK);
+  var reservedDutyNames = [FLEX_REST, FLEX_REST_LABEL, ...SEASONAL_LEAVE, '特別休', '年休', '計年', '非番', '週休', '祝日休', '補助'].concat(OTHER_WORK);
   for (d = 0; d < NDT; d++) {
     if (reservedDutyNames.indexOf(cfg.duty[d]) >= 0) return '担務名「' + flexibleRestDisplay(cfg.duty[d]) + '」は休み・補助・その他勤務に使うため、別の担務名にしてください。';
     if (dutyNamesSeen[cfg.duty[d]]) return '担務名「' + cfg.duty[d] + '」が重複しています。担務名は重複しないようにしてください。';
@@ -700,8 +700,12 @@ function prepare(cfg, requestedHope = cfg.hope, retainedExtra = new Map()) {
           fixDuty[j][i] = dd;
         } else if (t === '補助') {
           fixHojo[j][i] = true;          // 補助：その日は担務なしで出勤（平日・土日祝とも）
+        } else if (SEASONAL_LEAVE.includes(t)) {
+          if (!canRequestSeasonalLeave(dow[j])) errs += pNames[i] + 'さんの冬休・夏休は月曜〜金曜に指定してください。\n';
+          hopeTyp[j][i] = t;
+          hopeFlag[j][i] = true;
         } else if (t !== '特別休' && t !== '年休' && t !== '非番' && t !== '週休' && t !== '祝日休' && t !== FLEX_REST && OTHER_WORK.indexOf(t) < 0) {
-          errs += pNames[i] + 'さんの ' + fmtMD(dates[j]) + ' の入力「' + t + '」は、特別休・年休・非番・週休・祝日休、' + FLEX_REST_LABEL + '、補助、担務名、または「その他の勤務」（' + OTHER_WORK.join('・') + '）から選んでください。\n';
+          errs += pNames[i] + 'さんの ' + fmtMD(dates[j]) + ' の入力「' + t + '」は、冬休・夏休・特別休・年休・非番・週休・祝日休、' + FLEX_REST_LABEL + '、補助、担務名、または「その他の勤務」（' + OTHER_WORK.join('・') + '）から選んでください。\n';
         } else if (t === '祝日休' && !isHolD[j]) {
           errs += pNames[i] + 'さんの ' + fmtMD(dates[j]) + ' の「祝日休」は、祝日の日にだけ入力できます。\n';
         } else if (offDay[j] && t === '年休' && requestedHope[i]?.[j] === '年休') {
@@ -1010,7 +1014,7 @@ function isRestNow(x, p) {
   if (plannedRestConversions[x]?.[p]) return false;
   if (offDay[x]) return !worksWk(x, p) && !hopeOther[x][p];
   var l = absLab[x][p];
-  return l === '非番' || l === '週休' || l === '年休' || l === '特別休';
+  return SEASONAL_LEAVE.includes(l) || l === '非番' || l === '週休' || l === '年休' || l === '特別休';
 }
 function longestRun(p) {
   var run = 0, best = 0, x;
@@ -1510,7 +1514,7 @@ function buildSchedule() {
           var lock = rosterLockCells[j]?.[p];
           if (lock && isExtraRest(lock.value)) sVal[p][j] = displayLockValue(lock);
           else if (isHolD[j] && hopeTyp[j][p] === '非番') sVal[p][j] = '非番';
-          else if (hopeTyp[j][p] === '特別休') sVal[p][j] = '特別休';
+          else if (hopeTyp[j][p] === '特別休' || SEASONAL_LEAVE.includes(hopeTyp[j][p])) sVal[p][j] = hopeTyp[j][p];
           else if (isHolD[j]) sVal[p][j] = '祝日休';
           else if (dow[j] === 7) sVal[p][j] = '週休';
           else sVal[p][j] = '非番';
@@ -1784,7 +1788,7 @@ function solveCandidates(onProgress, options) {
   if (!candidates.length) return '条件を満たす組合せが見つかりませんでした。' +
     (planningFailureDetail ? '\n' + planningFailureDetail : '') + '\n\n試行回数：' + searchStats.attempts + '\n' + failureSummary() + '\n\n担当エリア（空欄＝担当不可）、担務数、希望休、振替休の条件を確認してください。';
   candidates.sort(function(a, b) {
-    return b.conversionFit - a.conversionFit || a.flexibleAnnual - b.flexibleAnnual || b.s1 - a.s1 || b.s2 - a.s2 || b.sp - a.sp || b.s3 - a.s3 || a.balance - b.balance || a.seed - b.seed;
+    return b.conversionFit - a.conversionFit || a.flexibleAnnual - b.flexibleAnnual || b.s1 - a.s1 || b.s2 - a.s2 || b.s3 - a.s3 || b.sp - a.sp || a.balance - b.balance || a.seed - b.seed;
   });
   for (var ci = 0; ci < candidates.length; ci++) {
     if (onProgress) onProgress(ci + 1, candidates.length, 'candidate');
@@ -2091,7 +2095,7 @@ function prepareExtraStaffing(cfg) {
     }
     var name = String(row.name || '').trim(), person = -1;
     var duty = row.dutyIndex;
-    if (duty == null && row.fromStaffCell === true && name) {
+    if (duty == null && row.supportSlot == null && row.fromStaffCell === true && name) {
       var savedDuty = (cfg.rosterLocks?.[row.num] || []).find(function(entry) {
         return entry.extraDuty && entry.name === name;
       });
@@ -2141,9 +2145,9 @@ function prepareExtraStaffing(cfg) {
     totals[day] = (totals[day] || 0) + n;
     if (totals[day] > NP) return fmtMD(row.num) + 'の増員人数の合計が職員数を超えています。';
     // Older roster-cell entries stored the chosen rest date without the flag.
-    var fromStaffCell = person >= 0 && (kind === '廃休' || kind === '買上') &&
+    var fromStaffCell = row.supportSlot == null && person >= 0 && (kind === '廃休' || kind === '買上') &&
       (row.fromStaffCell === true || (day === row.num - startNum && duty == null && restSource !== undefined && (!offDay[day] || restSource === day)));
-    extraRequests.push({ index: extraRequests.length, duty: duty, day: day, count: n, kind: kind, restSource: restSource, fromStaffCell: fromStaffCell, label: kind === '廃休' ? '週休' : kind === '買上' ? '非番' : '年休', row: row.row, person: person, name: name });
+    extraRequests.push({ index: extraRequests.length, duty: duty, day: day, count: n, kind: kind, restSource: restSource, supportSlot: row.supportSlot, fromStaffCell: fromStaffCell, label: kind === '廃休' ? '週休' : kind === '買上' ? '非番' : '年休', row: row.row, person: person, name: name });
   }
   for (var fixedDay = 0; fixedDay < ND; fixedDay++) {
     var automaticSlots = 0, hasExplicitRequest = false;
@@ -2205,7 +2209,7 @@ function reserveStaffCellDuties() {
   }
 }
 function isExtraRest(value) {
-  return value === FLEX_REST || value === '年休' || value === '計年' || value === '非番' || value === '週休' || value === '祝日休' || value === '特別休';
+  return SEASONAL_LEAVE.includes(value) || value === FLEX_REST || value === '年休' || value === '計年' || value === '非番' || value === '週休' || value === '祝日休' || value === '特別休';
 }
 function extraRestLabel(value) { return value === '計年' ? '年休' : value; }
 function isAutomaticRest(p, day) {
@@ -2355,7 +2359,7 @@ function extraActions(task) {
       var conversion = { day: day, source: sources[z], p: p, label: task.label, kind: task.kind,
         requestIndex: task.index, requestRow: task.row, oldTarget: sVal[p][day], oldSource: sVal[p][sources[z]], targetKind: sKind[p][day], sourceKind: sKind[p][sources[z]],
         score: used * 100 + (nextDayChoices(p, day) ? 1000 : 0) + (sources[z] === day ? 0 : 10) + (tot[p] || 0) };
-      if (!task.fromStaffCell && (task.restSource === undefined || task.duty != null)) {
+      if (task.supportSlot != null || (!task.fromStaffCell && (task.restSource === undefined || task.duty != null))) {
         actions.push(conversion);
         continue;
       }
@@ -3015,14 +3019,15 @@ function improveAutomaticLeaveAndSupport() {
         if (conversionGain < 0) continue;
         var gain = counts[day] - counts[source];
         var nextDayGain = Number(nightViolation(p,day)) - Number(!!nextDayChoices(p,source));
-        if (nextDayGain < 0 || (!conversionGain && !nextDayGain && gain <= 1 && !basePenalty[p])) continue;
+        var preferredGain = prefDow > 0 ? Number(dow[source] === prefDow) - Number(dow[day] === prefDow) : 0;
+        if (preferredGain < 0 || nextDayGain < 0) continue;
+        if (!preferredGain && !conversionGain && !nextDayGain && gain <= 1 && !basePenalty[p]) continue;
         var patternGain = pPat[p] ? basePenalty[p] - outputPattern(p, day, source).penalty : 0;
-        if (!conversionGain && !nextDayGain && (patternGain < 0 || (!patternGain && gain <= 1))) continue;
-        if (!conversionGain && !nextDayGain && !patternGain && prefDow > 0 && dow[day] === prefDow && dow[source] !== prefDow) continue;
-        actions.push({ p: p, source: source, day: day, label: label, gain: gain, patternGain: patternGain, nextDayGain: nextDayGain, conversionGain: conversionGain });
+        if (!preferredGain && !conversionGain && !nextDayGain && (patternGain < 0 || (!patternGain && gain <= 1))) continue;
+        actions.push({ preferredGain: preferredGain, p: p, source: source, day: day, label: label, gain: gain, patternGain: patternGain, nextDayGain: nextDayGain, conversionGain: conversionGain });
       }
     }
-    actions.sort(function(a,b) { return b.conversionGain - a.conversionGain || b.nextDayGain - a.nextDayGain || b.patternGain - a.patternGain || b.gain - a.gain || a.p - b.p || a.source - b.source || a.day - b.day; });
+    actions.sort(function(a,b) { return b.preferredGain - a.preferredGain || b.conversionGain - a.conversionGain || b.nextDayGain - a.nextDayGain || b.patternGain - a.patternGain || b.gain - a.gain || a.p - b.p || a.source - b.source || a.day - b.day; });
     var accepted = false, night = nightPreferenceStats().missed;
     for (var ai = 0; ai < actions.length; ai++) {
       if ((ai & 31) === 0 && calculationTimeExpired()) break;
@@ -3192,6 +3197,7 @@ function compareRosterLeave(a, b) {
     a.leave.squaredDeficit - b.leave.squaredDeficit ||
     (a.nextDayMisses ?? 0) - (b.nextDayMisses ?? 0) ||
     (a.strongPriorityCost ?? 0) - (b.strongPriorityCost ?? 0) ||
+    (b.preferredSupport ?? 0) - (a.preferredSupport ?? 0) ||
     (a.patternPenalty ?? 0) - (b.patternPenalty ?? 0) || a.rank - b.rank;
 }
 function rosterLeaveSummary(leave) {
@@ -3200,6 +3206,9 @@ function rosterLeaveSummary(leave) {
 }
 function captureRosterOption(seed, rank) {
   return {
+    preferredSupport: prefDow > 0 ? sVal.reduce(function(total,row) {
+      return total + row.filter(function(value,day) { return value === '補助' && !offDay[day] && dow[day] === prefDow; }).length;
+    },0) : 0,
     seed: seed, rank: rank, signature: JSON.stringify(sVal), special: specialRestSummary,
     pattern: patSummary, night: nightSummary, extra: extraSummary,
     state: cloneRosterData({ sVal: sVal, sKind: sKind, absLab: absLab, absCnt: absCnt, nl: nl,

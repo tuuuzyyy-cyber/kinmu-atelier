@@ -1,5 +1,6 @@
 'use client';
 
+import GuideExplanation from './guide-explanation';
 import {guideRange} from '../lib/guide-range';
 import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 
@@ -71,7 +72,7 @@ export default function InputDialogGuide(){
  },[field,paused]);
  return <aside ref={panel} className="dialog-guide" aria-label="入力画面の使い方">
   {paused?<button type="button" className="button secondary" onClick={()=>{setSelected(null);setPaused(false)}}>説明をもう一度見る</button>:<>
-   <p id="input-dialog-hint" aria-live="polite"><strong>{index+1} / {fields.length||1}　</strong>{field?.dataset.dialogHint}{range&&<><br/>{range}</>}</p>
+   <GuideExplanation key={index+String(field?.dataset.dialogHint)} detail={field?.dataset.dialogDetail||''}><p id="input-dialog-hint" aria-live="polite"><strong>{index+1} / {fields.length||1}　</strong>{field?.dataset.dialogHint}{range&&<><br/>{range}</>}</p></GuideExplanation>
    <div className="guide-actions">
     <button type="button" className="button secondary" disabled={!index} onClick={()=>setSelected(fields[index-1])}>戻る</button>
     {index+1<fields.length&&<button type="button" className="button primary" onClick={()=>setSelected(fields[index+1])}>次へ</button>}

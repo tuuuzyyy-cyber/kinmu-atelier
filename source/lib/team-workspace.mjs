@@ -1,3 +1,4 @@
+import {validRestTargets,validStaffRestTargets} from '../public/optimizer/rest-targets.mjs';
 import {validNextDayRules} from '../public/roster-rules.mjs';
 
 export const copy=x=>JSON.parse(JSON.stringify(x));
@@ -36,7 +37,7 @@ function validSupportCounts(counts){
 export function validDocument(v){
  const c=v?.cfg;if(!c||!Array.isArray(c.staff)||c.staff.length<1||c.staff.length>60||!Array.isArray(c.duty)||c.duty.length<1||c.duty.length>25)return false;
  // An unfinished date edit can be saved and corrected after reopening.
- return [c.startNum,c.endNum,c.createNum].every(validDate)&&Array.isArray(c.hope)&&c.hope.length===c.staff.length&&c.hope.every(r=>Array.isArray(r)&&r.every(z=>typeof z==='string'))&&['wd','sat','sun','holDuty'].every(k=>Array.isArray(c[k])&&c[k].length===c.duty.length)&&['hol','keep'].every(k=>Array.isArray(c[k])&&c[k].every(validDate))&&['keqRaw','extraRaw'].every(k=>Array.isArray(c[k])&&c[k].every(r=>validDate(r?.num)))&&c.prioW&&['d','a','h'].every(k=>Array.isArray(c.prioW[k])&&c.prioW[k].length===3)&&c.staff.every(p=>typeof p.name==='string'&&Array.isArray(p.ok)&&p.ok.length===c.duty.length&&Array.isArray(p.pri)&&p.pri.length===c.duty.length)&&validWeekdayDuties(c)&&validNextDayRules(c.nextDayRules,c.duty.length)&&(c.restTargets===undefined||(c.restTargets&&typeof c.restTargets==='object'&&!Array.isArray(c.restTargets)&&Object.entries(c.restTargets).every(([k,v])=>['廃休','買上'].includes(k)&&Number.isSafeInteger(v)&&v>=0)))&&validRosterLocks(c.rosterLocks)&&validSupportCounts(c.keepSupportCounts)&&validSavedRosters(v);
+ return [c.startNum,c.endNum,c.createNum].every(validDate)&&Array.isArray(c.hope)&&c.hope.length===c.staff.length&&c.hope.every(r=>Array.isArray(r)&&r.every(z=>typeof z==='string'))&&['wd','sat','sun','holDuty'].every(k=>Array.isArray(c[k])&&c[k].length===c.duty.length)&&['hol','keep'].every(k=>Array.isArray(c[k])&&c[k].every(validDate))&&['keqRaw','extraRaw'].every(k=>Array.isArray(c[k])&&c[k].every(r=>validDate(r?.num)))&&c.prioW&&['d','a','h'].every(k=>Array.isArray(c.prioW[k])&&c.prioW[k].length===3)&&c.staff.every(p=>typeof p.name==='string'&&Array.isArray(p.ok)&&p.ok.length===c.duty.length&&Array.isArray(p.pri)&&p.pri.length===c.duty.length)&&validWeekdayDuties(c)&&validNextDayRules(c.nextDayRules,c.duty.length)&&(c.restTargets===undefined||validRestTargets(c.restTargets))&&(c.restTargetsByStaffKind===undefined||validStaffRestTargets(c.restTargetsByStaffKind))&&validRosterLocks(c.rosterLocks)&&validSupportCounts(c.keepSupportCounts)&&validSavedRosters(v);
 }
 function validWeekdayDuties(cfg){
  const rules=cfg.weekdayDuties;
@@ -53,7 +54,16 @@ export function migrateLegacy(doc){
 export function readWorkspace(v){
  if(v?.format!=='tanmu-public-1')throw Error('対応する勤務表のバックアップではありません');
  if(!Array.isArray(v.teams)||!v.teams.length||v.teams.length>50||v.teams.some(t=>!t.id||typeof t.name!=='string'||!t.name.trim()||!validDocument(t))||new Set(v.teams.map(t=>t.id)).size!==v.teams.length||new Set(v.teams.map(t=>t.name)).size!==v.teams.length)throw Error('Invalid teams');
- const w=copy(v);w.activeId=w.teams.some(t=>t.id===w.activeId)?w.activeId:w.teams[0].id;return w;
+ const w=copy(v);
+ // Unify old automatic additions while retaining explicit rest assignments and vacancies.
+ for(const {cfg} of w.teams){
+  for(const row of cfg.extraRaw){
+   if(row.mode!=='vacancy'&&!row.fromStaffCell&&(!row.kind||row.kind==='指定なし')){
+    row.kind='自動（廃休・買上あり）';
+   }
+  }
+ }
+ w.activeId=w.teams.some(t=>t.id===w.activeId)?w.activeId:w.teams[0].id;return w;
 }
 export function addTeam(w,name,withStaff=false){
  name=name.trim();if(!name||w.teams.some(t=>t.name===name)||w.teams.length>=50)throw Error('班名は重複しない名前で入力してください（最大50班）。');

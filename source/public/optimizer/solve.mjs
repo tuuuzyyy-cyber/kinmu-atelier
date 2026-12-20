@@ -1,7 +1,7 @@
 import {targetSummary} from './rest-targets.mjs';
 import {applyTransfers} from './special.mjs';
 import {createModel} from './model.mjs';
-import {annualTarget, supportsOptimization, weeklyRestShortage} from './input.mjs';
+import {annualPlan,annualTarget, supportsOptimization, weeklyRestShortage} from './input.mjs';
 import {evaluatePreferences,validateRoster} from './validate.mjs';
 import {FLEX_REST,nextDayRulesFor} from '../roster-rules.mjs';
 
@@ -53,7 +53,7 @@ function buildRoster(cfg,days,values,uses){
  return {values,kinds,extraRestUses:uses,extraRestLabels:labels,extraDutyCells:dutyCells,verified:true,
   pattern:pref.restDays?'休日パターン一致 '+pref.matching+'／'+pref.restDays+'日':'',
   night:pref.nextTotal?'翌日の配慮 '+(pref.nextTotal-pref.nextMisses)+'／'+pref.nextTotal+'件':'',
-  extra:Object.values(cfg.restTargets??{}).some(v=>v!=null)?targetSummary(cfg,uses):cancelled+bought?'廃休 '+cancelled+'人日、買上 '+bought+'人日':'',leaveSummary,seed:0,
+  extra:Object.keys(cfg.restTargetsByStaffKind??{}).length||Object.values(cfg.restTargets??{}).some(v=>v!=null)?targetSummary(cfg,uses):cancelled+bought?'廃休 '+cancelled+'人日、買上 '+bought+'人日':'',leaveSummary,seed:0,
   ...(hasStrong?{strongPriority:{matched,avoidedMisses}}:{})};
 
 }
@@ -83,13 +83,28 @@ function decode(cfg,model,result){
  return {values,choices,cost,uses,records,issues};
 }
 
-export function optimize(cfg,highs,{deadline=performance.now()+1000*searchLimitSeconds(cfg),progress=()=>{},checkpoint=()=>{},count=3,reference,random=Math.random}={}){
+export function optimize(cfg,highs,{deadline=performance.now()+1000*searchLimitSeconds(cfg),progress=()=>{},checkpoint=()=>{},count=3,reference,random=Math.random,confirmAnnual=false,approved}={}){
  if(!supportsOptimization(cfg))return fail('inputError','開始日（日曜日）・14～28日の期間・増員人数・休みの曜日・固定セルの値を確認してください。');
  const began=performance.now();
  const model=createModel(cfg);
  if(model.error)return fail('inputError',model.error);
  const shortage=weeklyRestShortage(cfg,model.days);
  if(shortage)return fail('conflict',shortage);
+ // Minimize excess before comparing preferences. Pin the same counts for every option.
+ if(model.overflows.length&&!approved){
+  const seconds=(deadline-performance.now()-300)/1000;
+  if(seconds<=0)return fail('searchLimit','年休の必要回数を確認する時間が足りません。');
+  progress({type:'progress',phase:'annual'});
+  const probe=highs.solve(model.format([],'annual'),{time_limit:seconds,output_flag:false,mip_rel_gap:0});
+  if(probe.Status==='Infeasible')return fail('conflict','おまかせの年休を追加しても、希望休・固定勤と必要な勤務条件を同時に満たせません。');
+  if(probe.Status!=='Optimal')return fail('searchLimit','おまかせに必要な年休の最小回数を確認できませんでした。');
+  approved=cfg.staff.map(()=>0);
+  for(const {p,name} of model.overflows)approved[p]=Math.round(probe.Columns[name].Primal);
+ }
+ if(confirmAnnual&&cfg.staff.some((_,p)=>{
+  const {manual,target}=annualPlan(cfg,p);
+  return manual>target||approved?.[p]>0;
+ }))return {type:'confirmAnnual',approved:approved??cfg.staff.map(()=>0)};
  const rosters=[], excluded=[];
  let conversionCost;
  const extended=model.conversions.length>0;
@@ -109,7 +124,7 @@ export function optimize(cfg,highs,{deadline=performance.now()+1000*searchLimitS
   const phase=extended && option===0?'coverage':'preferences';
   const seconds=Math.min(remaining-800,extended?searchLimitSeconds(cfg)*1000*14/60:remaining-800)/1000;
   if(seconds<=0)break;
-  const result=highs.solve(model.format(excluded,phase,conversionCost),{time_limit:seconds,output_flag:false,mip_rel_gap:0,...seed});
+  const result=highs.solve(model.format(excluded,phase,conversionCost,undefined,approved),{time_limit:seconds,output_flag:false,mip_rel_gap:0,...seed});
   if(result.Status==='Infeasible'){
    if(!rosters.length)return fail('conflict','担当可否、必要担務、希望休・固定勤務、振替休、連続出勤を同時に満たす案がありません。');
    break;
@@ -120,7 +135,7 @@ export function optimize(cfg,highs,{deadline=performance.now()+1000*searchLimitS
   const secondsLeft=Math.min(2500,deadline-performance.now()-900)/1000;
   if(!solution.issues.length && weights.length && result.Status==='Optimal' && Number.isFinite(result.ObjectiveValue) && secondsLeft>0.05){
    const tieBreak={minimum:result.ObjectiveValue,weights};
-   const refined=highs.solve(model.format(excluded,phase,conversionCost,tieBreak),{time_limit:secondsLeft,output_flag:false,mip_rel_gap:0,...seed});
+   const refined=highs.solve(model.format(excluded,phase,conversionCost,tieBreak,approved),{time_limit:secondsLeft,output_flag:false,mip_rel_gap:0,...seed});
    if(refined.Status==='Optimal'||/Time limit/i.test(refined.Status)){
     const candidate=decode(cfg,model,refined);
     if(!candidate.issues.length)solution=candidate;

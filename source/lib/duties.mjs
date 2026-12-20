@@ -1,6 +1,6 @@
-import {splitDutyAreas as split,FLEX_REST,FLEX_REST_LABEL} from '../public/roster-rules.mjs';
+import {splitDutyAreas as split,SEASONAL_LEAVE,FLEX_REST,FLEX_REST_LABEL} from '../public/roster-rules.mjs';
 
-const reserved=[FLEX_REST,FLEX_REST_LABEL,'年休','計年','特別休','非番','週休','祝日休','補助','研修','出張'];
+const reserved=[FLEX_REST,...SEASONAL_LEAVE,FLEX_REST_LABEL,'年休','計年','特別休','非番','週休','祝日休','補助','研修','出張'];
 export function dutyReferences(cfg,index){
  const name=cfg.duty[index];
  const clear=!!name&&!reserved.includes(name)&&!cfg.duty.some((d,i)=>i!==index&&d===name);

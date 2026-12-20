@@ -1,10 +1,10 @@
-import {dutiesForDay, FLEX_REST, flexibleRestDisplay, supportTargetFor} from '../public/roster-rules.mjs';
+import {dutiesForDay, SEASONAL_LEAVE,FLEX_REST, flexibleRestDisplay, supportTargetFor} from '../public/roster-rules.mjs';
 import {canRequestSubstituteRest, supportsOptimization, weeklyRestShortage, readDays} from '../public/optimizer/input.mjs';
 
 /** @typedef {{day:number,person:number}} RepairTarget */
 /** @typedef {{day:number, message:string, targets:RepairTarget[]}} RepairFinding */
 
-const REST = [FLEX_REST,'特別休','年休','計年','非番','週休','祝日休'];
+const REST = [FLEX_REST,...SEASONAL_LEAVE,'特別休','年休','計年','非番','週休','祝日休'];
 const UNAVAILABLE = [...REST,'研修','出張'];
 const WEEKDAY='日月火水木金土';
 const weekdayOf=day=>new Date(day*86400000).getUTCDay();
@@ -15,7 +15,7 @@ export function repairDateLabel(day) {
 }
 
 // Return a maximum number of distinct staff for the required duties, plus one example of the unmatched duties.
-function matchDuties(duties,nStaff,canFill) {
+export function matchDuties(duties,nStaff,canFill) {
  const owners=Array(nStaff).fill(-1);
  function place(duty,visited) {
   for(let p=0;p<nStaff;p++){
@@ -31,7 +31,7 @@ function matchDuties(duties,nStaff,canFill) {
  for(const duty of related)for(let p=0;p<nStaff;p++){
   if(owners[p]!==-1&&canFill(p,duty))related.add(owners[p]);
  }
- return {filled:duties.length-missing.length,missing,related};
+ return {filled:duties.length-missing.length,missing,related,owners};
 }
 
 /** @returns {RepairFinding[]} */

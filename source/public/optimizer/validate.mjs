@@ -1,6 +1,7 @@
+import {allowsPeriodRest,restKinds,restTargetsFor} from './rest-targets.mjs';
 import {checkTransfers,specialPlan} from './special.mjs';
-import {isSupportEntry,entryFits,isAutomaticCoverage,explicitConversion, annualTarget, canRequestSubstituteRest, readDays, REST} from './input.mjs';
-import {FLEX_REST} from '../roster-rules.mjs';
+import {isSupportEntry,entryFits,isAutomaticCoverage,explicitConversion, annualPlan, isAnnualLeave, canRequestSubstituteRest, readDays, REST} from './input.mjs';
+import {SEASONAL_LEAVE,canRequestSeasonalLeave,FLEX_REST} from '../roster-rules.mjs';
 
 // This checks the returned timetable against the inputs, without using LP rows or solver feasibility flags.
 export function validateRoster(cfg,values,uses={},records=[],baseline=false) {
@@ -9,13 +10,14 @@ export function validateRoster(cfg,values,uses={},records=[],baseline=false) {
      values.some(row => !Array.isArray(row) || row.length !== days.length)) return ['勤務表の行・列が入力と一致しません。'];
  if(!baseline){
   for(const [p,person] of cfg.staff.entries()){
-   if(person.leaveFixed!==true)continue;
+   const plan=annualPlan(cfg,p,values[p]);
    for(const day of days){
     if(['年休','計年'].includes(cfg.hope[p]?.[day.index])&&!['年休','計年'].includes(values[p][day.index]))
      return [{person:p,day:day.date,note:'指定済みの年休・計年が保持されていません。'}];
    }
-   const actual=values[p].filter(v=>v==='年休'||v==='計年').length;
-   if(actual!==person.leave)return [{person:p,day:cfg.startNum,note:person.name+'さんの年休固定は'+person.leave+'回、配置は'+actual+'回です。'}];
+   const actual=values[p].filter(isAnnualLeave).length;
+   if(person.leaveFixed===true&&actual!==plan.limit)return [{person:p,day:cfg.startNum,note:person.name+'さんの年休固定は'+plan.limit+'回、配置は'+actual+'回です。'}];
+   if(!person.leaveFixed&&actual>plan.limit)return [{person:p,day:cfg.startNum,note:'年休が設定回数を超過'}];
   }
  }
  if(!baseline && (records.length||specialPlan(cfg,days).requests.length)){
@@ -28,8 +30,6 @@ export function validateRoster(cfg,values,uses={},records=[],baseline=false) {
  const scheduled = value => value==='補助'||cfg.duty.includes(value);
  for (let p=0; p<cfg.staff.length; p++) {
   const row = values[p], person = cfg.staff[p];
-  const fixedAnnual = days.filter(day => ['計年','年休'].includes(cfg.hope[p]?.[day.index])).length;
-  if (person.leaveFixed!==true&&row.filter(value=>value==='年休').length>Math.max(annualTarget(cfg,person),fixedAnnual)) reject(p,0,'年休が設定回数を超過');
   let consecutive=0;
   for (const day of days) {
    const d=day.index, value=row[d], raw=cfg.hope[p]?.[d], wanted=raw==='計年'?'年休':raw||'';
@@ -54,6 +54,10 @@ export function validateRoster(cfg,values,uses={},records=[],baseline=false) {
    else if (day.off && value==='非番' && (day.weekday===0 || (day.holiday?wanted!=='非番':day.weekday!==6))) reject(p,d,'非番の曜日が不一致');
    else if (day.off && value==='週休' && (day.holiday?wanted!=='週休':day.weekday!==0)) reject(p,d,'週休の曜日が不一致');
    else if (!REST.includes(value) && !['補助','研修','出張'].includes(value)) reject(p,d,'未定義の勤務区分');
+   if (SEASONAL_LEAVE.includes(value)) {
+    if (!canRequestSeasonalLeave(day.weekday)) reject(p,d,'土日に冬休・夏休');
+    if (wanted!==value && lock?.value!==value) reject(p,d,'未指定の冬休・夏休');
+   }
    if (['特別休','研修','出張'].includes(value)&&wanted!==value) reject(p,d,'未指定の特別休・研修・出張');
    consecutive=REST.includes(value)?0:consecutive+1;
    if (consecutive>5) {
@@ -74,10 +78,11 @@ export function validateRoster(cfg,values,uses={},records=[],baseline=false) {
    }
   }
  }
- for(const kind of ['買上','廃休']){
-  const target=cfg.restTargets?.[kind];
-  if(target==null)continue;
-  for(let p=0;p<cfg.staff.length;p++){
+ for(const [p,person] of cfg.staff.entries()){
+  const targets=restTargetsFor(cfg,person.kind);
+  for(const kind of restKinds){
+   const target=targets[kind];
+   if(target==null)continue;
    const count=days.filter(day=>uses[p+':'+day.index]?.kind===kind).length;
    if(count>target)reject(p,0,kind+'が1人あたりの上限を超過');
   }
@@ -104,7 +109,7 @@ export function validateRoster(cfg,values,uses={},records=[],baseline=false) {
       day.weekday===(use.label==='週休'?0:6)))))) reject(p,day.index,'買上・廃休の振替元が不正');
    if(use.period){
     const locked=cfg.rosterLocks?.[day.date]?.find(c=>c.name===cfg.staff[p].name)?.restUse;
-    if(!(cfg.restTargets?.[use.kind]>0||locked?.kind===use.kind)||!cfg.duty.includes(value))reject(p,day.index,'回数指定の対象外');
+    if(!(allowsPeriodRest(restTargetsFor(cfg,cfg.staff[p].kind),use.kind)||locked?.kind===use.kind)||!cfg.duty.includes(value))reject(p,day.index,'回数指定の対象外');
    }else if(value==='補助')supportUses++;else dutyUses++;
   }
   if(dutyUses>day.autoSlots||supportUses>day.supportSlots)reject(null,day.index,'設定を超える買上・廃休');

@@ -4,7 +4,7 @@
 
 [GitHub Pagesで開く](https://tuuuzyyy-cyber.github.io/kinmu-atelier/)
 
-このGitHub Pages版は、Sitesの「勤務表検証｜一般公開版」158版を元にしています。
+このGitHub Pages版は、Sitesの「勤務表検証｜一般公開版」（2026年12月20日更新、6076739）を元にしています。
 
 編集用のソースコードは `source/` にあります。GitHub Pagesは `main` のルートからビルド済みファイルを配信します。
 

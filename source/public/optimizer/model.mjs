@@ -1,7 +1,7 @@
-import {restKinds,targetIssue} from './rest-targets.mjs';
+import {allowsPeriodRest,restKinds,restTargetsFor,targetIssue} from './rest-targets.mjs';
 import {specialPlan} from './special.mjs';
-import {dutyFlagsForDay, FLEX_REST, FLEX_REST_LABEL, nextDayRulesFor} from '../roster-rules.mjs';
-import {entryFits,isAutomaticCoverage,isSupportEntry,explicitConversion, annualTarget, canRequestSubstituteRest, OTHER_WORK, readDays, REST, SUPPORT} from './input.mjs';
+import {SEASONAL_LEAVE,canRequestSeasonalLeave,dutyFlagsForDay, FLEX_REST, FLEX_REST_LABEL, nextDayRulesFor} from '../roster-rules.mjs';
+import {entryFits,isAutomaticCoverage,isSupportEntry,explicitConversion, annualPlan, isAnnualLeave, canRequestSubstituteRest, OTHER_WORK, readDays, REST, SUPPORT} from './input.mjs';
 
 function autoDistrictShortage(cfg,day){
  const automatic=day.extra.filter(row=>row.autoDuty && row.dutyIndex==null);
@@ -68,6 +68,10 @@ function checkInputs(cfg, days) {
  for (let p = 0; p < cfg.staff.length; p++) for (const day of days) {
   const raw = cfg.hope[p]?.[day.index];
   const value=raw==='計年'?'年休':raw;
+  if (!canRequestSeasonalLeave(day.weekday) && (SEASONAL_LEAVE.includes(value) ||
+      cfg.rosterLocks?.[day.date]?.some(cell=>cell.name===cfg.staff[p].name && SEASONAL_LEAVE.includes(cell.value)))) {
+   return cfg.staff[p].name+'さんの冬休・夏休は月曜〜金曜に指定してください。';
+  }
   if (!value) continue;
   if (value === '年休' && day.off) return '年休・計年は土日祝に指定できません。';
   if (value === '祝日休' && !day.holiday) return '祝日休は祝日のみ指定できます。';
@@ -92,6 +96,8 @@ export function requestedValues(cfg,p,day) {
  const wanted=raw==='計年'?'年休':raw||'';
  if (wanted === FLEX_REST) return day.off ? [day.holiday?'祝日休':day.weekday===0?'週休':'非番'] : ['非番','週休','年休'];
  if (wanted) return [wanted];
+ const locked=cfg.rosterLocks?.[day.date]?.find(cell=>cell.name===cfg.staff[p].name);
+ if (SEASONAL_LEAVE.includes(locked?.value)) return [locked.value];
  const available = day.required.filter(i => cfg.staff[p].ok[i]).map(i => cfg.duty[i]);
  if (!day.off) return available.concat(SUPPORT,'年休','非番','週休');
  if (day.support > 0) available.push(SUPPORT);
@@ -108,8 +114,9 @@ export function createModel(input) {
  for(const [p,person] of input.staff.entries()){
   if(person.leaveFixed!==true)continue;
   if(!Number.isInteger(person.leave)||person.leave<0||person.leave>20)return {error:person.name+'さんの固定する年休回数は0～20回で指定してください。'};
-  const specified=days.filter(day=>[input.hope[p]?.[day.index],input.rosterLocks?.[day.date]?.find(c=>c.name===person.name)?.value].some(v=>v==='年休'||v==='計年')).length;
-  if(specified>person.leave)return {error:person.name+'さんは年休を'+person.leave+'回に固定していますが、指定済みの年休・計年が'+specified+'日あります。'};
+  const {limit}=annualPlan(input,p);
+  const specified=days.filter(day=>input.hope[p]?.[day.index]!==FLEX_REST&&[input.hope[p]?.[day.index],input.rosterLocks?.[day.date]?.find(c=>c.name===person.name)?.value].some(v=>v==='年休'||v==='計年')).length;
+  if(specified>limit)return {error:person.name+'さんは年休・計年が表固定を含めて'+specified+'日あり、今回の上限'+limit+'回を超えています。日・週の固定を確認してください。'};
  }
  const {base:cfg,requests}=specialPlan(input,days);
  const error = checkInputs(cfg,days) || targetIssue(cfg);
@@ -127,9 +134,10 @@ export function createModel(input) {
  function bin(name) { binary.push(name); }
  function reward(vars,weight) { if (weight) objective.push(...terms(vars,weight)); }
  const conversions=[];
- const targets=cfg.restTargets??{};
+ const overflows=[];
+ const staffTargets=cfg.staff.map(person=>restTargetsFor(cfg,person.kind));
  const periodEntry={kind:'自動（廃休・買上あり）',count:1,autoDuty:true};
- const targetActive=restKinds.some(kind=>targets[kind]!=null);
+ const targetActive=staffTargets.some(targets=>restKinds.some(kind=>allowsPeriodRest(targets,kind)));
  const staffCount = cfg.staff.length, slots = staffCount * days.length;
  const strongWeight = 2 * slots + 1;
  const leaveWeight = strongWeight * (slots + 1);
@@ -137,7 +145,7 @@ export function createModel(input) {
  const flexWeight = firstLeaveWeight * (staffCount + 1);
  const isScheduled = value => value === SUPPORT || cfg.duty.includes(value);
  for (let p=0; p<staffCount; p++) {
-  const person = cfg.staff[p], row = cells[p];
+  const person = cfg.staff[p], row = cells[p], targets=staffTargets[p];
   const annual = [];
   for (const {index:d} of days) {
    add(terms(row[d].map(cell => cell.name)), '=', 1);
@@ -150,19 +158,31 @@ export function createModel(input) {
     const weight = duty >= 0 ? cfg.prioW[level >= 0 ? 'd' : 'a'][Math.abs(level)-1] :
       value === SUPPORT ? cfg.prioW.h[Math.abs(level)-1] / 50 : 0;
     reward([name],level ? Math.sign(level) * (weight === 100 ? strongWeight : weight / 100) : 0);
+    if (value === SUPPORT && cfg.prefDow > 0 && days[d].weekday === cfg.prefDow && !days[d].off) reward([name],strongWeight);
     if (value === '年休') {
      annual.push(name);
      if (cfg.hope[p]?.[d] === FLEX_REST) reward([name],-flexWeight);
-     if (days[d].weekday === cfg.prefDow) reward([name],-0.25);
     }
    }
   }
+  const plan=annualPlan(input,p);
+  // Special transfers consume temporary leave slots, never a requested date.
+  const transfersNeeded=requests.filter(r=>r.p===p).length;
+  const flexible=days.filter(day=>!day.off&&input.hope[p]?.[day.index]===FLEX_REST);
+  const capacity=plan.manual+flexible.length-plan.limit;
+  const total=terms(annual);
+  if(capacity>0){
+   const name='extra_leave_'+p;
+   const enabled='use_extra_leave_'+p;
+   bin(enabled);
+   add([[name,1],[enabled,-capacity]],'<=',0);
+   total.push([name,-1]);
+   overflows.push({p,name,enabled,flexible,plan});
+  }
   if(person.leaveFixed===true){
-   // Each special transfer replaces one modeled annual leave in the final roster.
-   add(terms(annual),'=',person.leave+requests.filter(r=>r.p===p).length);
+   add(total,'=',plan.limit+transfersNeeded);
   }else{
-   const fixedAnnual = (cfg.hope[p] ?? []).slice(0,days.length).filter(value => value === '年休'||value==='計年').length;
-   const limit = Math.max(fixedAnnual,annualTarget(cfg,person));
+   const limit=capacity>0 ? plan.limit+transfersNeeded : Math.max(plan.target,plan.manual+transfersNeeded);
    const thresholds = [];
    for (let i=0; i<limit; i++) {
     const name='a_' + p + '_' + i;
@@ -170,7 +190,7 @@ export function createModel(input) {
     bin(name);
     reward([name],leaveWeight + (i===0 ? firstLeaveWeight : 0) + (limit-i) / (slots+1));
    }
-   add(terms(annual).concat(terms(thresholds,-1)), '=', 0);
+   add(total.concat(terms(thresholds,-1)), '=', 0);
   }
   const rest = days.map(day => select(p,day.index,value=>REST.includes(value)));
   const penalty = (name,items,rhs,weight) => {
@@ -191,7 +211,7 @@ export function createModel(input) {
       !cfg.hope[p]?.[other.index]) : [day];
      for (const [i, entry] of entries.entries()) {
       const kind=label==='週休'?'廃休':'買上';
-      if(entry===periodEntry && !(targets[kind]>0 || (held?.period&&held.kind===kind)))continue;
+      if(entry===periodEntry && !(allowsPeriodRest(targets,kind) || (held?.period&&held.kind===kind)))continue;
       if(entry.name && entry.name!==person.name)continue;
       if(explicitConversion(entry) && (entry.kind==='廃休')!==(label==='週休'))continue;
       if(!explicitConversion(entry)&&!isAutomaticCoverage(entry))continue;
@@ -330,7 +350,7 @@ export function createModel(input) {
    if(requests.some(other=>other.p===r.p&&other.day===day.date))continue;
    const lock=input.rosterLocks?.[day.date]?.some(c=>c.name===cfg.staff[r.p].name);
    for(const middle of (r.kind==='週休'?[false,true]:[false])){
-    if(!middle&&input.staff[r.p].leaveFixed===true&&['年休','計年'].includes(input.hope[r.p]?.[day.index]))continue;
+    if(!middle&&isAnnualLeave(input.hope[r.p]?.[day.index]))continue;
     const held=middle?r.held?.nonbanSource:r.held?.source;
     if((lock||held!=null)&&held!==day.date)continue;
     if(middle?(day.holiday||Math.floor((r.day-cfg.startNum)/7)!==Math.floor(day.index/7)):day.off)continue;
@@ -355,6 +375,14 @@ export function createModel(input) {
   if(r.kind==='週休')add(terms(intermediates),'=',1);
  }
  for(const vars of occupied.values())if(vars.length>1)add(terms(vars),'<=',1);
+ // Above the target, every final annual day must be a direct or flexible request.
+ // Exclude temporary annual days consumed by special leave transfers.
+ for(const {p,name,enabled,flexible,plan} of overflows){
+  const requested=flexible.flatMap(day=>select(p,day.index,isAnnualLeave));
+  const consumed=transfers.filter(t=>!t.middle&&requests[t.i].p===p&&
+   input.hope[p]?.[t.date-input.startNum]===FLEX_REST).map(t=>t.name);
+  add([...terms(requested),...terms(consumed,-1),[name,-1],[enabled,plan.manual-plan.limit]],'>=',0);
+ }
  // Each worker can convert each weekly rest once per week. Penalize
  // repeated uses with increasing marginal costs, first by kind, then overall.
  const coverage=[];
@@ -373,7 +401,7 @@ export function createModel(input) {
   for(const [group,label] of ['週休','非番',''].entries()){
    const vars=conversions.filter(u=>u.p===p&&(!label||u.label===label)).map(u=>u.name);
    if(!vars.length)continue;
-   const limit=targets[restKinds[group]];
+   const limit=staffTargets[p][restKinds[group]];
    if(label&&limit!=null)add(terms(vars),'<=',limit);
    const penalty='repeat_'+p+'_'+group;
    for(let k=1;k<(label?weeks:2*weeks);k++)
@@ -381,10 +409,17 @@ export function createModel(input) {
    coverage.push([penalty,label?-totalBound:-1]);
   }
  }
- return {cells,days,conversions,periodEntry,coverage,requests,transfers, format(excluded,phase,conversionCost,tieBreak) {
+ return {cells,days,conversions,periodEntry,coverage,requests,transfers,overflows,
+  format(excluded,phase,conversionCost,tieBreak,approved=[]) {
   const cuts = excluded.map((names,i) => ' distinct_' + i + ': ' + expression(terms(names)) + ' <= ' + (names.length-1));
   if (conversionCost!==undefined && coverage.length) cuts.push(' keep_coverage: '+expression(coverage)+' >= '+conversionCost);
   let score=phase==='coverage' && coverage.length ? coverage : objective;
+  if(phase==='annual')score=overflows.map(({name})=>[name,-1]);
+  else for(const {name,p} of overflows){
+   const extra=approved[p]??0;
+   if(!Number.isInteger(extra)||extra<0)throw new Error('年休の追加回数が不正です。');
+   cuts.push(' approved_'+p+': '+name+' = '+extra);
+  }
   if(!score.length)score=[['zero',1]];
   if(tieBreak){
    cuts.push(' keep_score: '+expression(score)+' >= '+tieBreak.minimum);

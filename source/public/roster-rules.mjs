@@ -2,8 +2,22 @@
 export const FLEX_REST = '休み希望（種類おまかせ）';
 export const FLEX_REST_LABEL = 'おまかせ休暇';
 
+export const SEASONAL_LEAVE = ['冬休','夏休'];
+
+export function canRequestSeasonalLeave(weekday) {
+ return weekday >= 1 && weekday <= 5;
+}
+
+// Keep saved requests and solver values independent of the labels shown in tables.
+export function restLabelForDisplay(value) {
+ if (value === '特別休') return '特休';
+ if (value === '祝日休') return '祝休';
+ return value === FLEX_REST ? FLEX_REST_LABEL : value;
+}
+
 export function flexibleRestDisplay(text) {
- return text.replaceAll(FLEX_REST, FLEX_REST_LABEL).replaceAll('おまかせ希望休', FLEX_REST_LABEL);
+ return text.replaceAll('特別休','特休').replaceAll('祝日休','祝休')
+  .replaceAll(FLEX_REST, FLEX_REST_LABEL).replaceAll('おまかせ希望休', FLEX_REST_LABEL);
 }
 
 export function specialRestOrigin(request, generated, usualRest, previous) {
@@ -152,6 +166,6 @@ export function resolveAutoDutyRows(cfg, pass = 0) {
 export function scheduleCellTone(value, staffingRest=false, assigned=false) {
  if(staffingRest)return 'hope-staffing-rest';
  if(!value&&!assigned)return 'hope-auto';
- if([FLEX_REST,'特別休','年休','計年','週休','非番','祝日休'].includes(value))return 'hope-rest';
+ if([FLEX_REST,...SEASONAL_LEAVE,'特別休','年休','計年','週休','非番','祝日休'].includes(value))return 'hope-rest';
  return ['出張','研修'].includes(value)?'hope-other':'hope-duty';
 }
