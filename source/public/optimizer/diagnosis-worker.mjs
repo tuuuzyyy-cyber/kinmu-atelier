@@ -1,5 +1,5 @@
 import init from './highs-1.16.0.mjs';
-import {diagnose} from './diagnose.mjs';
+import {diagnose} from './diagnose.mjs?v=2';
 
 self.onmessage=async({data:{cfg,preferred}})=>{
  try{

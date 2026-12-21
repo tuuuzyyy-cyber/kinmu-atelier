@@ -7,8 +7,8 @@ import {type Config} from './staffing-input-rules';
 import type {FailureKind} from '../lib/roster-types';
 import {diagnoseRepairableInputs,repairDateLabel} from '../lib/roster-repair.mjs';
 
-export default function FailureSummary({cfg,diagnostic,reason,failureKind,onTrial,onOpen,onDismiss,onApply}:{
- onApply:(repair:VerifiedRepair)=>void; cfg:Config; diagnostic?:FailureDiagnostic|null; reason:string; failureKind?:FailureKind; onOpen?:(target:{day:number;person:number})=>void; onTrial?:(target:{day:number;person:number})=>void; onDismiss?:()=>void;
+export default function FailureSummary({cfg,diagnostic,reason,failureKind,retrySeconds,onRetry,onTrial,onOpen,onDismiss,onApply}:{
+ retrySeconds:number; onRetry?:()=>void; onApply:(repair:VerifiedRepair)=>void; cfg:Config; diagnostic?:FailureDiagnostic|null; reason:string; failureKind?:FailureKind; onOpen?:(target:{day:number;person:number})=>void; onTrial?:(target:{day:number;person:number})=>void; onDismiss?:()=>void;
 }){
  const shortages=diagnostic?.rows.flatMap(row=>row.cells.flatMap((cell,index)=>
   cell.assigned<cell.required?[{...cell,num:row.num,duty:diagnostic.duties[index]}]:[]))??[];
@@ -17,11 +17,11 @@ export default function FailureSummary({cfg,diagnostic,reason,failureKind,onTria
  const date=(num:number)=>{const day=dateFromDay(num);return `${day.getUTCMonth()+1}/${day.getUTCDate()}`;};
  const lines=reason.split('\n').map(line=>line.trim().replace(/^\[停止原因\]\s*/, '')).filter(Boolean);
  const detail=lines.find(line=>/^(?:\[[^\]]+\]\s*)?\d+\/\d+/.test(line))??lines[0];
- const heading=failureKind==='conflict'?'入力条件を確認してください':
+ const heading=failureKind==='conflict'?'現在の条件では成立しません':
   failureKind==='inputError'?'入力内容にエラーがあります':
   failureKind==='validationError'?'生成結果が独立検証に合格しませんでした':
   failureKind==='runtimeError'?'計算環境のエラーが発生しました':
-  failureKind==='searchLimit'?'探索上限に達しました':
+  failureKind==='searchLimit'?'探索時間切れ・成立可否は未確定':
   failureKind==='searchExhausted'?'探索範囲内で成立案が見つかりませんでした':'勤務表が未成立です';
  const searchStopped=failureKind==='searchLimit'||failureKind==='searchExhausted';
  const findings=failureKind==='searchLimit'||failureKind==='runtimeError'||failureKind==='validationError'?[]:diagnoseRepairableInputs(cfg);
@@ -55,6 +55,9 @@ export default function FailureSummary({cfg,diagnostic,reason,failureKind,onTria
    {findings.length===0&&(first?.candidates===0&&only&&blockedByRequest?<p>唯一の担当可能者は{only.staff.name}さんです。この日の指定は「{flexibleRestDisplay(requested)}」です。</p>
     :detail?<p>{flexibleRestDisplay(detail)}</p>:<p>確認用勤務表の下にある停止原因を確認してください。</p>)}
    {searchStopped&&<p>{shortages.length>0?'表示している不足は確認用の配置例です。':'設定された時間・探索範囲内での結果です。'}別の組み合わせで成立する余地があります。</p>}
+   {failureKind==='searchLimit'&&onRetry&&<button type="button" className="button secondary retry-search" onClick={onRetry}>
+    同じ条件で再探索（今回のみ最大{retrySeconds}秒）
+   </button>}
    {onTrial&&failureKind!=='runtimeError'&&failureKind!=='validationError'&&<RepairDiagnosis onApply={onApply} key={JSON.stringify(cfg)} cfg={cfg} preferred={findings.flatMap(f=>f.targets)}/>}
    {shortages.length>1&&<p>ほかに{shortages.length-1}件の担務不足があります。</p>}
    {lines.length>0&&(lines.length>1||!!(first?.candidates===0&&only&&blockedByRequest))&&<details><summary>停止理由の詳細</summary><p>{flexibleRestDisplay(reason)}</p></details>}

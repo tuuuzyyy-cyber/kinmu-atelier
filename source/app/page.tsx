@@ -92,13 +92,14 @@ export default function Home(){
   openGuideStep(index+1);
  }
  const {workspace,active,hydrated,saved,loadError,saveError,retrySave,recoveryData,setCfg,setRosters,setSnapshot,setSummary,switchTeam,createTeam,rename,restoreWorkspace}=useTeamWorkspace();const {cfg,rosters,snapshot,summary}=active;
+ const pendingSeconds=useRef<number|undefined>(undefined);
  const [annualExtras,setAnnualExtras]=useState<number[]|null>(null);
  const [pendingBackup,setPendingBackup]=useState<{name:string;workspace:ReturnType<typeof readWorkspace>}|null>(null);
  const [readingBackup,setReadingBackup]=useState(false);
  const [backupError,setBackupError]=useState(''),[showBackup,setShowBackup]=useState(false);
  const backupText=showBackup?JSON.stringify(workspace,null,2):'';
  const pastedBackup=useRef<HTMLTextAreaElement>(null),shownBackup=useRef<HTMLTextAreaElement>(null);
- const [generationError,setGenerationError]=useState<{message:string;diagnostic?:FailureDiagnostic;failureKind?:FailureKind}|null>(null);
+ const [generationError,setGenerationError]=useState<{message:string;seconds?:number;diagnostic?:FailureDiagnostic;failureKind?:FailureKind}|null>(null);
  const [outputPreview,setOutputPreview]=useState(false);
  const [deletedDuty,setDeletedDuty]=useState<{teamId:string;name:string;before:Cfg;after:string}|null>(null);
  const [pendingDeletion,setPendingDeletion]=useState<{kind:DeletionKind;index:number;teamId:string;name:string;rowVersion?:string}|null>(null);
@@ -337,8 +338,10 @@ export default function Home(){
   workerDeadline.current=null;setBusy(false);
  }
  const [trial,setTrial]=useState<{base:string;team:string;cfg:Cfg;options:Roster[];label:string}|null>(null);
+ const lastLimit=generationError?.seconds??searchLimitSeconds(cfg);
+ const retrySeconds=Math.min(300,Math.max(30,lastLimit*2));
  function run(){generate()}
- function generate(target?:{day:number;person:number},approved?:number[]){
+ function generate(target?:{day:number;person:number},approved?:number[],secondsOverride?:number){
   const original=active.cfg;
   const cfg=clone(original);
   const label=target?dayLabel(target.day)+' '+cfg.staff[target.person].name+'さんを自動配置':'';
@@ -366,6 +369,7 @@ export default function Home(){
   const targetError=targetIssue(cfg);
   if(targetError){setGenerationError({failureKind:'inputError',message:targetError});setTab('roster');return}
   const input=clone(cfg);
+  if(secondsOverride)input.searchLimitSeconds=secondsOverride;
   input.priority=input.staff.map(p=>p.pri);input.hojo=input.staff.map(p=>p.hojo);
   function preview(options:Roster[]){
    const differences=(r:Roster)=>r.values.reduce((n,row,p)=>n+row.filter((v,d)=>roster&&v!==roster.values[p]?.[d]).length,0);
@@ -386,7 +390,7 @@ export default function Home(){
     void addAudit('runs',{id:crypto.randomUUID(),team:active.id,time:Date.now(),ms:performance.now()-began,engine:'HiGHS',cfg:input,data:{type:'done',rosters:verifiedOptions,summary}}).catch(()=>setError('検証履歴を保存できませんでした。'));
     return;
    }
-   setGenerationError({failureKind:'searchLimit',message:seconds+'秒の探索時間内に成立案の確認を完了できませんでした。'});
+   setGenerationError({failureKind:'searchLimit',seconds,message:seconds+'秒の探索時間内に成立案の確認を完了できませんでした。'});
    setTab('roster');
   };
   workerDeadline.current=setTimeout(timeout,seconds*1000);
@@ -395,6 +399,7 @@ export default function Home(){
    if(performance.now()-began>=seconds*1000){timeout();return;}
    if(data.type==='confirmAnnual'){
     releaseWorker();
+    pendingSeconds.current=secondsOverride;
     setAnnualExtras(data.approved);
     return;
    }
@@ -409,7 +414,7 @@ export default function Home(){
    if(target){if(data.type==='done')preview(data.rosters);else setError(label+'での試算：'+(data.message??'成立案なし'));return}
    if(data.type==='error'||(data.type==='review'&&rosters.length>0)){
     setGenerationError({message:data.message??data.rosters?.[0]?.stopReason??'勤務表が未成立です。',
-     diagnostic:data.diagnostics,failureKind:data.failureKind??data.rosters?.[0]?.failureKind});
+     seconds,diagnostic:data.diagnostics,failureKind:data.failureKind??data.rosters?.[0]?.failureKind});
     return;
    }
    if(data.type!=='done'&&data.type!=='review'){
@@ -525,7 +530,7 @@ export default function Home(){
  {saveError&&<div className="alert error" role="alert"><div><p>{saveError}</p><div className="recovery-actions"><button type="button" className="button secondary" onClick={retrySave}>保存を再試行</button><button type="button" className="button secondary" onClick={exportBackup}>JSONを保存</button></div></div></div>}
  {error&&<div className="alert error"><AlertCircle size={19}/><div><strong>設定を確認してください</strong><pre>{flexibleRestDisplay(error)}</pre></div><button onClick={()=>setError('')} aria-label="閉じる"><X size={16}/></button></div>}
  {tab==='roster'&&!busy&&(generationError||(!stale&&isReview))&&
-  <FailureSummary key={active.id} onApply={({cfg:next,roster:verified,label})=>{
+  <FailureSummary key={active.id} retrySeconds={retrySeconds} onRetry={inputsDisabled?undefined:()=>generate(undefined,undefined,retrySeconds)} onApply={({cfg:next,roster:verified,label})=>{
    if(inputsDisabled||!verified.verified)return;
    setCfg(next);setRosters([verified]);setSnapshot(JSON.stringify(next));setOption(0);
    setSummary('修正後の検証済み勤務表：'+label);setTrial(null);setGenerationError(null);
@@ -753,7 +758,7 @@ export default function Home(){
    </div>
    <AlertDialogFooter>
     <AlertDialogCancel onClick={()=>{setGuideIndex(null);setTab('settings');setSetting('staff')}}>設定に戻る</AlertDialogCancel>
-    <AlertDialogAction disabled={busy} onClick={()=>{if(annualExtras)generate(undefined,annualExtras)}}>{annualExtras?.some(n=>n>0)?'希望休を優先して作成':'手入力を優先して作成'}</AlertDialogAction>
+    <AlertDialogAction disabled={busy} onClick={()=>{if(annualExtras)generate(undefined,annualExtras,pendingSeconds.current)}}>{annualExtras?.some(n=>n>0)?'希望休を優先して作成':'手入力を優先して作成'}</AlertDialogAction>
    </AlertDialogFooter>
   </AlertDialogContent>
  </AlertDialog>

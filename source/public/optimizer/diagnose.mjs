@@ -1,3 +1,4 @@
+import {conditionTrials} from './diagnostic-checks.mjs';
 import {optimize,searchLimitSeconds} from './solve.mjs';
 import {annualPlan,readDays} from './input.mjs';
 import {FLEX_REST} from '../roster-rules.mjs';
@@ -49,11 +50,34 @@ export function diagnose(cfg,preferred,highs,post){
  const end=performance.now()+searchLimitSeconds(cfg)*1000;
  const repairs=[],singles=new Set();
  let tested=0,unknown=0,depth=0;
- const summary=message=>({repairs,tested,unknown,message});
+ const checks=[];
+ const summary=message=>({repairs,tested,unknown,message,checks});
  const annual=annualConflicts(cfg,readDays(cfg));
- if(annual.length)return summary('年休の回数固定が成立しない理由：'+annual.join(' ／ '));
+ if(annual.length)checks.push(...annual);
  const issue=targetIssue(cfg);
- if(issue)return summary(issue+' 希望休・固定勤の解除だけでは解消できません。');
+ if(issue)checks.push(issue);
+ if(checks.length)post({type:'checks',checks});
+ const trials=[...conditionTrials(cfg)];
+ const trialEnd=performance.now()+(end-performance.now())*0.35;
+ for(const [i,{label,next}] of trials.entries()){
+  const remaining=trialEnd-performance.now();
+  if(remaining<1000){
+   checks.push('診断時間のため未試算の条件が'+(trials.length-i)+'件あります。');
+   break;
+  }
+  post({type:'progress',tested:++tested,label});
+  const duration=Math.min(5000,Math.max(1000,remaining/(trials.length-i)));
+  const result=optimize(next,highs,{count:1,deadline:performance.now()+duration});
+  if(result.rosters?.some(r=>r.verified))checks.push(label+'と成立を確認しました。');
+  else if(result.failureKind==='conflict')checks.push(label+'だけでは条件が両立しません。');
+  else if(result.failureKind==='inputError')checks.push(label+'場合も入力の確認が必要です。');
+  else{
+   unknown++;
+   checks.push(label+'場合は判定保留（'+(result.failureKind==='searchLimit'?'時間切れ':'検証未完了')+'）。');
+  }
+  post({type:'checks',checks});
+ }
+ if(issue)return summary('増員指定と上限、日・週の固定を確認してください。');
  // Try the most restrictive individual targets first, leaving time for request repairs.
  const annualEnd=performance.now()+(end-performance.now())/3;
  const fixed=cfg.staff.map((person,p)=>({person,p})).filter(({person,p})=>person.leaveFixed&&annualPlan(cfg,p).manual<person.leave)
@@ -91,5 +115,5 @@ export function diagnose(cfg,preferred,highs,post){
    if(repairs.length===3)return summary('成立する修正案を3案確認しました。');
   }else if(!['inputError','conflict'].includes(result.failureKind))unknown++;
  }
- return summary(repairs.length?'成立する修正案を選んでください。':tested?'試した変更では成立を確認できませんでした。':'変更できる希望休・固定勤がありません。');
+ return summary(repairs.length?'成立する修正案を選んでください。':tested?'個別の修正案は確認できませんでした。':'変更できる希望休・固定勤がありません。');
 }
