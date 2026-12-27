@@ -34,22 +34,6 @@
 
  html,body{margin:0!important;padding:0!important;background:white!important}
  .app-shell{display:none!important}
- .print-document{display:block!important;color:#000;font-family:Arial,'Noto Sans JP','Yu Gothic',sans-serif;font-size:9pt;line-height:1.2}
- .print-sheet{break-inside:avoid;page-break-inside:avoid;width:100%;padding:0}
- .print-sheet:last-child{break-after:auto;page-break-after:auto}
- .print-heading{display:flex;align-items:flex-start;justify-content:space-between;height:10mm;padding-right:17%}
- .print-heading h1{font-size:18pt;margin:0;font-weight:700;color:#000;letter-spacing:0}
- .print-stamps{display:flex}.print-stamps div{width:21mm;height:10mm;border:1px solid black;display:flex;align-items:center;justify-content:center;margin-left:-1px}
- .print-dates{height:20mm}.print-dates>div{display:flex;height:6mm;align-items:center}.print-dates span:first-child{width:15%}.print-dates span{padding-left:2mm}
- .print-roster{width:100%;table-layout:fixed;border-collapse:collapse;font-size:9pt}
- .print-roster th,.print-roster td{border:.2mm solid #000;text-align:center;padding:.4mm 0;white-space:normal;overflow-wrap:anywhere;height:6mm;font-weight:400;vertical-align:middle}
- .print-roster thead{position:static;display:table-header-group}.print-roster tbody{break-inside:avoid;page-break-inside:avoid}
- .print-roster .print-holidays td{border:0;color:red;font-size:7pt;height:4mm;padding:0}
- .print-roster .print-red{color:red}.print-roster .print-blue{color:blue}
- .print-roster .print-person tr:first-child td:not([rowspan]){border-bottom:.2mm dotted #000}
- .print-roster .print-change td{border-top:0}
- .print-roster .print-totals th{font-weight:700}.print-roster .print-totals tr:not(:first-child) td{font-weight:700}
- .print-name{padding:0 1mm!important}.print-legend{font-size:8pt;margin-top:1mm}.print-page-note{text-align:right;font-size:7pt;margin-top:1mm}
 }
 
  .print-document{display:block!important;color:#000;font-family:Arial,'Noto Sans JP','Yu Gothic',sans-serif;font-size:9pt;line-height:1.2}
@@ -493,42 +477,6 @@
 .section-help-arrow{display:inline-block;color:#345b47;font-size:11px}
 .section-help[open] .section-help-arrow{transform:rotate(90deg)}
 
-.adjustment-table{--adjustment-day-width:6.3rem;--adjustment-duty-width:4.48rem;table-layout:fixed;width:calc(var(--adjustment-duty-width) + var(--adjustment-day-count) * var(--adjustment-day-width));border-collapse:separate;border-spacing:0;font-size:13px}
-.adjustment-table th,.adjustment-table td{border-right:1px solid #dfe7df;border-bottom:1px solid #dfe7df;padding:4px}
-.adjustment-table th{color:#345b47;background:#f0f5ef;text-align:center}
-.adjustment-table thead th{position:sticky;top:0;z-index:3;white-space:nowrap;padding-inline:2px}
-.adjustment-table tr>th:first-child{position:sticky;left:0;width:var(--adjustment-duty-width);overflow-wrap:anywhere;z-index:2}
-.adjustment-table thead tr>th:first-child{z-index:4}
-.adjustment-table th.adjustment-red{color:#9f3640;background:#fbe0e1}
-.adjustment-table td{background:#fff;padding-inline:2px}
-.adjustment-table td.adjustment-red{background:#fff2f2;border-top:2px solid #edc2c4;padding-top:2px}
-.adjustment-table td[data-tone=active]{background:#e0f1e6}
-.adjustment-table td[data-tone=fixed]{background:#e4edf8}
-.adjustment-table td[data-tone=reduction],.adjustment-table td[data-tone=conflict]{background:#fbe0e1}
-.adjustment-table select{display:block;width:100%;min-width:0;min-height:34px;font:inherit;border:1px solid #c4d1c8;color:#254037;border-radius:5px;background:#fff;padding:3px}
-.adjustment-table select+select,.adjustment-cell-note{margin-top:3px}
-.adjustment-cell-note{display:block;padding:6px 4px;font-size:12px}
-.adjustment-add-support{margin-top:8px}
-.adjustment-legacy{margin-top:16px}
-@media(max-width:650px){
- .adjustment-table select{font-size:16px}
- .adjustment-table{--adjustment-day-width:5.85rem;--adjustment-duty-width:3.6rem}
-}
-
-.adjustment-remove-support{
- display:grid;
- place-items:center;
- min-width:28px;
- min-height:28px;
- margin:2px auto 0;
- border:0;
- border-radius:5px;
- background:transparent;
- color:#9f3640;
- cursor:pointer;
-}
-.adjustment-remove-support:hover:not(:disabled){background:#fbe0e1}
-.adjustment-remove-support:disabled{opacity:.4;cursor:default}
 
 .backup-actions{display:flex;flex-wrap:wrap;gap:6px}
 .backup-file-button{position:relative;display:inline-flex;justify-content:center;cursor:pointer}
