@@ -53,13 +53,13 @@ export function diagnoseRepairableInputs(cfg) {
   const requested=people.map(p=>request(day,p));
   const support=supportTargetFor(cfg,day);
   const locked=cfg.rosterLocks?.[day]?.length>0;
-  const unavailable=people.filter(p=>UNAVAILABLE.includes(requested[p]));
+  const unavailable=people.filter(p=>UNAVAILABLE.includes(requested[p])||(cfg.staff[p].kind==='応援要員'&&!requested[p]));
   const extra=cfg.extraRaw.some(row=>row.num===day&&
    !(row.mode==='vacancy'&&(!row.kind?.trim()||row.kind.trim()==='指定なし')));
   let invalidFixed=false;
   for(let p=0;p<n;p++){
    const text=requested[p], duty=cfg.duty.indexOf(text);
-   if(duty!==-1&&!cfg.staff[p].ok[duty]){
+   if(duty!==-1&&cfg.staff[p].kind!=='応援要員'&&!cfg.staff[p].ok[duty]){
     add(day,cfg.staff[p].name+'さんは「'+text+'」を担当できません。',targets(day,[p]));
     invalidFixed=true;
    }
@@ -110,11 +110,11 @@ export function diagnoseRepairableInputs(cfg) {
   }else if(!extra&&required.length+support>n-unavailable.length){
    const possible=Math.max(0,n-unavailable.length-required.length);
    const detail=required.length>n-unavailable.length?'必要担務 '+required.length+'枠に対し、この日の勤務候補は'+(n-unavailable.length)+'人です。':
-    '補助'+support+'人に対し、希望休・固定勤を反映すると補助は最大'+possible+'人です（'+(support-possible)+'人不足）。';
+    '補助'+support+'人に対し、希望休・指定勤を反映すると補助は最大'+possible+'人です（'+(support-possible)+'人不足）。';
    add(day,detail,targets(day,unavailable));
   }
   if(extra||invalidFixed)continue;
-  const rawAllows=(p,duty)=>!!cfg.staff[p].ok[duty];
+  const rawAllows=(p,duty)=>cfg.staff[p].kind==='応援要員'?requested[p]===cfg.duty[duty]:!!cfg.staff[p].ok[duty];
   const currentAllows=(p,duty)=>rawAllows(p,duty)&&(!requested[p]||requested[p]===cfg.duty[duty])&&
    (!fixedByDuty.has(duty)||fixedByDuty.get(duty).includes(p));
   const current=matchDuties(required,n,currentAllows);

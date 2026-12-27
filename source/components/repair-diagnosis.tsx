@@ -31,7 +31,7 @@ export default function RepairDiagnosis({cfg,preferred,onApply}:{onApply:(repair
     ?[repairDateLabel(cfg.startNum+i)+' '+check.reason]:[]);
    setDaily(shortages);
    setWeeks(weeklyCapacity(cfg));
-   const w=new Worker(new URL('optimizer/diagnosis-worker.mjs?v=2', document.baseURI),{type:'module'});
+   const w=new Worker(new URL('optimizer/diagnosis-worker.mjs?v=3', document.baseURI),{type:'module'});
    worker.current=w;setRunning(true);setMessage('原因を試算中…');
    w.onmessage=({data})=>{
     if(worker.current!==w)return;
@@ -49,7 +49,8 @@ export default function RepairDiagnosis({cfg,preferred,onApply}:{onApply:(repair
   <button type="button" className="button secondary" onClick={running?()=>finish('診断を中止しました。'):start}>
    {running?'診断を中止':'原因を絞り込む'}
   </button>
-  <p role="status">{flexibleRestDisplay(message)||'週の人数と担務の組み合わせを確認し、入力のコピーで条件を一つずつ変えて試算します。'}</p>
+  <p>診断時間の上限は{Math.max(60,cfg.searchLimitSeconds??60)}秒です。途中で中止できます。</p>
+  <p role="status">{flexibleRestDisplay(message)||'希望休・指定勤と年休の回数固定を合わせて2件まで変更し、成立する案を探します。'}</p>
   {weeks.length>0&&<>
    <strong>担当可否・固定指定</strong>
    {daily.length?daily.map(line=><p key={line}>{flexibleRestDisplay(line)}</p>):<p>日ごとの担務・補助に必要な候補者はそろっています。</p>}

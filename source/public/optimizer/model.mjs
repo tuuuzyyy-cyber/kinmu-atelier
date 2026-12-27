@@ -22,7 +22,8 @@ function autoDistrictShortage(cfg,day){
   for(const [p,person] of cfg.staff.entries()){
    const lock=held.find(cell=>cell.name===person.name);
    const wanted=cfg.hope[p]?.[day.index];
-   if(seen.has(p)||reservedPeople.has(person.name)||!person.ok[duty]||
+   if(person.kind==='応援要員'&&!wanted)continue;
+   if(seen.has(p)||reservedPeople.has(person.name)||(person.kind!=='応援要員'&&!person.ok[duty])||
     (lock&&lock.value!==cfg.duty[duty])||(wanted&&wanted!==cfg.duty[duty]))continue;
    seen.add(p);
    if(!assigned.has(p)||match(assigned.get(p),seen)){assigned.set(p,duty);return true;}
@@ -77,7 +78,7 @@ function checkInputs(cfg, days) {
   if (value === '祝日休' && !day.holiday) return '祝日休は祝日のみ指定できます。';
   const duty = cfg.duty.indexOf(value);
   if (duty < 0 && ![...REST,...OTHER_WORK,SUPPORT,FLEX_REST].includes(value)) return '希望休・固定勤務の指定内容を確認してください。';
-  if (duty >= 0 && (!day.required.includes(duty) || !cfg.staff[p].ok[duty])) {
+  if (duty >= 0 && (!day.required.includes(duty) || (cfg.staff[p].kind!=='応援要員'&&!cfg.staff[p].ok[duty]))) {
    return cfg.staff[p].name + 'さんの固定担務が担当可否または日別配置と矛盾しています。';
   }
   if (!day.off && ['非番','週休'].includes(value) && !canRequestSubstituteRest(cfg,cfg.staff[p])) {
@@ -93,6 +94,7 @@ function checkInputs(cfg, days) {
 
 export function requestedValues(cfg,p,day) {
  const raw=cfg.hope[p]?.[day.index];
+ if(cfg.staff[p].kind==='応援要員')return [raw||''];
  const wanted=raw==='計年'?'年休':raw||'';
  if (wanted === FLEX_REST) return day.off ? [day.holiday?'祝日休':day.weekday===0?'週休':'非番'] : ['非番','週休','年休'];
  if (wanted) return [wanted];
@@ -112,6 +114,16 @@ function expression(terms) {
 export function createModel(input) {
  const days = readDays(input);
  for(const [p,person] of input.staff.entries()){
+  if(person.kind==='応援要員'){
+   for(const day of days){
+    const v=input.hope[p]?.[day.index]||'';
+    const lock=input.rosterLocks?.[day.date]?.find(c=>c.name===person.name);
+    if(lock&&(lock.value!==v||lock.restUse||lock.restLabel))return {error:person.name+'さんの勤務表の固定を解除し、固定勤を確認してください。'};
+    if((v&&!input.duty.includes(v))||day.extra.some(e=>e.name===person.name))
+     return {error:person.name+'さんは応援要員です。希望休・増員指定を解除し、担務のみ指定してください。'};
+   }
+   continue;
+  }
   if(person.leaveFixed!==true)continue;
   if(!Number.isInteger(person.leave)||person.leave<0||person.leave>20)return {error:person.name+'さんの固定する年休回数は0～20回で指定してください。'};
   const {limit}=annualPlan(input,p);
@@ -133,19 +145,28 @@ export function createModel(input) {
  }
  function bin(name) { binary.push(name); }
  function reward(vars,weight) { if (weight) objective.push(...terms(vars,weight)); }
+ const workdayGaps=[];
  const conversions=[];
  const overflows=[];
  const staffTargets=cfg.staff.map(person=>restTargetsFor(cfg,person.kind));
  const periodEntry={kind:'自動（廃休・買上あり）',count:1,autoDuty:true};
- const targetActive=staffTargets.some(targets=>restKinds.some(kind=>allowsPeriodRest(targets,kind)));
+ const targetActive=staffTargets.some((targets,p)=>cfg.staff[p].kind!=='応援要員'&&restKinds.some(kind=>allowsPeriodRest(targets,kind)));
  const staffCount = cfg.staff.length, slots = staffCount * days.length;
  const strongWeight = 2 * slots + 1;
+ // 全員が1日幅に収まらない場合は最大差を抑え、幅を外れる延べ日数も減らす。
+ const extremes=['rest_below','rest_above'];
+ reward(extremes,-2*strongWeight*staffCount);
  const leaveWeight = strongWeight * (slots + 1);
  const firstLeaveWeight = leaveWeight * (slots + 1);
  const flexWeight = firstLeaveWeight * (staffCount + 1);
  const isScheduled = value => value === SUPPORT || cfg.duty.includes(value);
  for (let p=0; p<staffCount; p++) {
   const person = cfg.staff[p], row = cells[p], targets=staffTargets[p];
+  if(person.kind==='応援要員'){
+   // Only the explicitly assigned duty (or a blank) participates in coverage.
+   for(const [cell] of row){bin(cell.name);add([[cell.name,1]],'=',1)}
+   continue;
+  }
   const annual = [];
   for (const {index:d} of days) {
    add(terms(row[d].map(cell => cell.name)), '=', 1);
@@ -302,8 +323,21 @@ export function createModel(input) {
     add(terms(week),'<=',6);
    }
   }
+  // 全員の期間は同じ。勤務＋年休・計年・夏休・冬休・特休の差は、
+  // 週休・非番・祝日休の合計の差と等しい。特休の振替もこの合計を保つ。
+  const daysOff = days.flatMap(day => select(p,day.index,
+   value => value==='週休' || value==='非番' || value==='祝日休'));
+  const below='below_'+p, above='above_'+p;
+  add([...terms(daysOff),['rest_floor',-1],[below,1],[above,-1]],'<=',1);
+  add([...terms(daysOff),['rest_floor',-1],[below,1],[above,-1]],'>=',0);
+  add([[below,1],['rest_below',-1]],'<=',0);
+  add([[above,1],['rest_above',-1]],'<=',0);
+  workdayGaps.push(below,above);
+  reward([below,above],-2*strongWeight);
+
   // 均等化は優先度100より下の目的とし、勤務回数の偏りを抑える。
-  const dutyCount = days.reduce((sum,day) => sum + day.required.length,0) / staffCount;
+  const dutyCount = days.reduce((sum,day) => sum + day.required.length -
+    cfg.staff.filter((s,i)=>s.kind==='応援要員'&&cfg.duty.includes(cfg.hope[i]?.[day.index])).length,0) / cfg.staff.filter(s=>s.kind!=='応援要員').length;
   const load = days.flatMap(day => select(p,day.index,value => cfg.duty.includes(value)));
   const deviation = 'deviation_' + p;
   add(terms(load).concat([[deviation,-1]]), '<=', dutyCount);
@@ -410,10 +444,13 @@ export function createModel(input) {
   }
  }
  return {cells,days,conversions,periodEntry,coverage,requests,transfers,overflows,
-  format(excluded,phase,conversionCost,tieBreak,approved=[]) {
+  format(excluded,phase,conversionCost,tieBreak,approved=[],fixedRest=[]) {
   const cuts = excluded.map((names,i) => ' distinct_' + i + ': ' + expression(terms(names)) + ' <= ' + (names.length-1));
+  for(const name of fixedRest)cuts.push(' hold_'+name+': '+name+' = 1');
   if (conversionCost!==undefined && coverage.length) cuts.push(' keep_coverage: '+expression(coverage)+' >= '+conversionCost);
-  let score=phase==='coverage' && coverage.length ? coverage : objective;
+  // 廃休・買上の評価は整数。日数差のペナルティを合計1未満に抑えて同点時だけ使う。
+  let score=phase==='coverage' && coverage.length
+   ? [...coverage,...terms(extremes,-staffCount/(2*slots+1)),...terms(workdayGaps,-1/(2*slots+1))] : objective;
   if(phase==='annual')score=overflows.map(({name})=>[name,-1]);
   else for(const {name,p} of overflows){
    const extra=approved[p]??0;

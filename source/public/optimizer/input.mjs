@@ -5,7 +5,7 @@ export const REST = ['非番', '週休', '祝日休', '年休', '特別休', ...
 export const OTHER_WORK = ['研修', '出張'];
 export const SUPPORT = '補助';
 export const weekdayOf = date => new Date(date * 86400000).getUTCDay();
-export const annualTarget = (cfg, person) => person.leave >= 0 ? person.leave : cfg.nLeave;
+export const annualTarget = (cfg, person) => person.kind==='応援要員'?0:person.leave >= 0 ? person.leave : cfg.nLeave;
 
 export const isAnnualLeave = value => value === '年休' || value === '計年';
 
@@ -37,7 +37,7 @@ export function supportsOptimization(cfg) {
  if (weekdayOf(cfg.startNum) !== 0 || days < 14 || days > 28) return false;
  for(const [date,cells] of Object.entries(cfg.rosterLocks??{})){
   if(+date<cfg.startNum||+date>cfg.endNum)continue;
-  if(cells.some(c=>
+  if(cells.some(c=>!(c.value===''&&cfg.staff.some(s=>s.name===c.name&&s.kind==='応援要員'))&&
    ![...cfg.duty,SUPPORT,...REST,'計年',...OTHER_WORK].includes(c.value)))return false;
 
  }
@@ -89,8 +89,10 @@ export function weeklyRestShortage(cfg,days) {
   const weekends=[week[0],week[6]].filter(day=>day&&!day.holiday);
   if (week.some(day=>cfg.hope.some(row=>row[day.index]===SUPPORT))) continue;
   if(week.some(day=>day.holiday&&cfg.hope.some(row=>['週休','非番'].includes(row[day.index]))))continue;
-  const required=weekends.reduce((sum,day)=>sum+day.required.length+day.support,0);
-  let capacity=weekdays.reduce((sum,day)=>sum+cfg.staff.length-day.required.length-day.support,0);
+  const helpers=cfg.staff.flatMap((s,i)=>s.kind==='応援要員'?[i]:[]);
+  const assigned=day=>helpers.filter(i=>cfg.duty.includes(cfg.hope[i]?.[day.index])).length;
+  const required=weekends.reduce((sum,day)=>sum+day.required.length+day.support-assigned(day),0);
+  let capacity=weekdays.reduce((sum,day)=>sum+cfg.staff.length-helpers.length+assigned(day)-day.required.length-day.support,0);
   for(let p=0;p<cfg.staff.length;p++){
    const requested=weekdays.map(day=>cfg.hope[p]?.[day.index]);
    capacity-=requested.filter(v=>v && (REST.includes(v)||v===FLEX_REST||OTHER_WORK.includes(v))).length;
@@ -101,6 +103,7 @@ export function weeklyRestShortage(cfg,days) {
    capacity+=Math.min(possible,requested.filter(v=>[FLEX_REST,'非番','週休'].includes(v)).length);
   }
   for(const person of cfg.staff) {
+   if(person.kind==='応援要員')continue;
    const targets=restTargetsFor(cfg,person.kind);
    capacity+=restKinds.filter(kind=>allowsPeriodRest(targets,kind)).length;
   }

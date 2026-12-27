@@ -5,13 +5,16 @@ import {useGuidePopup} from './use-guide-popup';
 import {useEffect,useState,useRef} from 'react';
 
 const selectors:Record<string,string>={
+ backup:'.backup-grid',
  basic:'#workspace-team, [data-guide-settings] > .form-grid > label:not(:has(.weight-row)), .weight-row input, .rest-interval-row label, .rest-count-fields > label, .date-picker-pair > section, .reduction-settings > :first-child',
- staff:'.config-table > tbody > tr > td > :is(input:not([readonly]),select):not(:disabled), .config-table .annual-count-lock input',
+ staff:'.config-table > tbody > tr > td > :is(input:not([readonly]),select):not(:disabled), .config-table .annual-count-lock input:not(:disabled)',
  'next-day':'[data-next-guide]:not(button:disabled)',
  duty:'.weekday-add, .duty-settings tbody td:has(input), .duty-settings tbody td:has(select)',
 };
 
 function fieldName(el:HTMLElement){
+ if(el.matches('.backup-grid'))return '保存・バックアップ';
+ if(el.matches('select[aria-label$=の区分]'))return el.getAttribute('aria-label')!;
  if(el.dataset.nextGuide)return el.dataset.nextGuide;
  if(el.closest('.annual-count-lock'))return el.getAttribute('aria-label')||'年休回数を固定';
  if(el.matches('.rest-count-fields > label'))return el.querySelector('input')?.getAttribute('aria-label')||'廃休・買上の上限';
@@ -28,6 +31,8 @@ function fieldName(el:HTMLElement){
 }
 
 function fieldHint(name:string,setting:string){
+ if(setting==='backup')return '「JSONを保存」で全班の入力と勤務表を保存できます。復元時はファイルを選択し、変更内容を確認してください。';
+ if(name.endsWith('の区分'))return '本務者・非常勤・応援要員を選びます。応援要員は「希望休・指定勤」で指定した担務だけに入り、未指定日は空欄です。';
  if(name.includes('翌日の配慮')&&setting==='staff')return '「適用」を選ぶと、この職員に班の「翌日の配慮」が適用されます。';
  if(setting==='next-day'){
   if(name==='配慮を追加')return '元の担務ごとに設定を追加します。追加しない場合はパスできます。';
@@ -50,6 +55,7 @@ function fieldHint(name:string,setting:string){
 }
 
 function fieldDetail(name:string,setting:string,numberKind:string){
+ if(name.endsWith('の区分'))return '応援要員はその日のすべての配置対象担務から選択できます。年休・補助・担当可否など、使わない設定欄は自動で飛ばします。';
  if(numberKind==='duty'||numberKind==='support'){
   const item=numberKind==='duty'?'この担務':'補助';
   return '0は「担当可能・希望なし」です。＋1〜＋3は'+item+'に入りたい級、−1〜−3は避けたい級です。例：−2なら、基本設定の2級の強さで回避します。'+(numberKind==='duty'?'「—」は担当不可です。':'');
@@ -62,7 +68,7 @@ function fieldDetail(name:string,setting:string,numberKind:string){
  }
  if(name.includes('増区')||name.includes('補助を残す'))return '選んだ日に確保する補助の最低人数です。例：2人なら、その日の補助が合計2人以上になるようにします。「指定なし」は、その日の最低人数の指定を解除します。';
 
- if(setting==='next-day'||name.includes('翌日の配慮'))return '例：元の担務が「104」で、翌日に「102」「103」を選ぶと、104の翌日は102・103・休みを優先します。どれも選ばない場合は休みを優先します。「職員・担当可否」で「適用」を選んだ職員が対象です。必要人数などの条件により、別の担務になる場合があります。';
+ if(setting==='next-day'||name.includes('翌日の配慮'))return '例：元の担務が「104」で、翌日に「102」「103」を選ぶと、104の翌日は102・103・休みを優先します。どれも選ばない場合は休みを優先します。「職員別設定」で「適用」を選んだ職員が対象です。必要人数などの条件により、別の担務になる場合があります。';
  if(name.includes('寄せたい'))return '選んだ曜日に、必要な担務を埋めたあとの補助をできるだけ集めます。ほかの日の固定指定や補助の最低人数は守ります。指定なしなら曜日を優先しません。';
  if(name.includes('廃休')||name.includes('買上'))return '班の作成期間を通じた職員1人あたりの上限です。空欄はおまかせです。増員指定がなくても、通常勤務で足りない分を廃休、次に買上で補います。0回にした種類は使いません。指定済みの分も含みます。たとえば上限2回で1回を指定済みなら、追加できるのは最大1回です。';
  if(name.includes('年休'))return '固定なしでは必要人数を守れる範囲で追加します。固定すると設定回数に届かなければ未成立です。手入力と「おまかせ」で設定を超えるときは、作成前に確認します。';
@@ -80,10 +86,12 @@ function fieldDetail(name:string,setting:string,numberKind:string){
 
 export default function SettingsFieldGuide({setting,index,setIndex,onBack,onNext,onPass,onList}:{setting:string;index:number;setIndex:(i:number)=>void;onBack?:()=>void;onNext:()=>void;onPass:()=>void;onList:()=>void}){
  const {popupRef,popupClass,positionPopup,inDock}=useGuidePopup();
+ const [warning,warn]=useState('');
  const nextRef=useRef(onNext);
  nextRef.current=onNext;
  const [info,setInfo]=useState({name:'',count:0,range:'',numberKind:''});
  useEffect(()=>{
+  warn('');
   let active:HTMLElement|undefined;
   function refresh(){
   const elements=Array.from(document.querySelectorAll<HTMLElement>(selectors[setting]));
@@ -109,9 +117,16 @@ export default function SettingsFieldGuide({setting,index,setIndex,onBack,onNext
    const count=document.querySelectorAll(selectors[setting]).length;
    if(index+1<count)setIndex(index+1);else nextRef.current();
   }
+  function check(e:Event){
+   const el=e.target;
+   if(!(el instanceof HTMLInputElement)||!active?.contains(el))return;
+   const message=el.getAttribute('aria-invalid')==='true'?document.getElementById(el.getAttribute('aria-describedby')||'')?.textContent:'';
+   warn(message||(!el.validity.valid?'入力範囲を確認してください。'+guideRange(el):''));
+  }
   function commit(e:Event){
    const el=e.target;
    if(!(el instanceof HTMLElement)||!active)return;
+   if(el.id==='workspace-team'||el.getAttribute('aria-invalid')==='true'){check(e);return}
    if(e.type==='click'){
     if(active.dataset.nextGuide==='配慮を追加'&&active.contains(el)){
      requestAnimationFrame(()=>{
@@ -141,6 +156,7 @@ export default function SettingsFieldGuide({setting,index,setIndex,onBack,onNext
    if(e.key==='Enter'&&!e.isComposing&&e.target instanceof HTMLInputElement&&active?.contains(e.target)&&!e.target.closest('dialog'))e.target.blur();
   }
   refresh();
+  document.addEventListener('input',check);
   document.addEventListener('focusin',followNumericField);
   document.addEventListener('change',commit,true);
   document.addEventListener('click',commit,true);
@@ -148,18 +164,20 @@ export default function SettingsFieldGuide({setting,index,setIndex,onBack,onNext
   const observer=new MutationObserver(refresh);
   const section=document.querySelector('[data-guide-settings]');
   if(section)observer.observe(section,{childList:true,subtree:true,attributeFilter:['min','max','disabled']});
-  return ()=>{document.removeEventListener('focusin',followNumericField);document.removeEventListener('change',commit,true);document.removeEventListener('click',commit,true);document.removeEventListener('keydown',enter,true);observer.disconnect();active?.classList.remove('guide-field-active')};
+  return ()=>{document.removeEventListener('input',check);document.removeEventListener('focusin',followNumericField);document.removeEventListener('change',commit,true);document.removeEventListener('click',commit,true);document.removeEventListener('keydown',enter,true);observer.disconnect();active?.classList.remove('guide-field-active')};
  },[setting,index,positionPopup]);
  return inDock(<aside ref={popupRef} className={popupClass} aria-label="配置設定の入力案内">
   <GuideExplanation key={setting+index} detail={fieldDetail(info.name,setting,info.numberKind)}>
   <strong aria-live="polite">入力欄 {index+1}/{info.count||'…'}　{info.name}</strong>
   <p>{fieldHint(info.name,setting)}{info.range&&<><br/>{info.range}</>}</p>
+  {warning&&<p role="alert" style={{color:'#99231b'}}>{warning}</p>}
   </GuideExplanation>
   <div className="guide-actions" onMouseDown={e=>{if((e.target as HTMLElement).closest('button'))e.preventDefault()}}>
+   {setting==='backup'?<button className="button primary" onClick={onNext}>ナビを終了</button>:<>
    <button className="button secondary" disabled={!index&&!onBack} onClick={()=>index?setIndex(index-1):onBack?.()}>戻る</button>
    <button className="button primary" onClick={()=>index+1<info.count?setIndex(index+1):onNext()}>{index+1<info.count?'次の入力欄':'次の手順'}</button>
    <button className="button secondary" onClick={()=>index+1<info.count?setIndex(index+1):onNext()}>この欄をパス</button>
-   <button className="button secondary" onClick={onPass}>画面全体をパス</button>
+   <button className="button secondary" onClick={onPass}>画面全体をパス</button></>}
    <button className="button secondary" onClick={onList}>手順一覧</button>
   </div>
  </aside>);

@@ -1,7 +1,7 @@
 import {targetSummary} from './rest-targets.mjs';
 import {applyTransfers} from './special.mjs';
 import {createModel} from './model.mjs';
-import {annualPlan,annualTarget, supportsOptimization, weeklyRestShortage} from './input.mjs';
+import {annualPlan,annualTarget, REST, supportsOptimization, weeklyRestShortage} from './input.mjs';
 import {evaluatePreferences,validateRoster} from './validate.mjs';
 import {FLEX_REST,nextDayRulesFor} from '../roster-rules.mjs';
 
@@ -23,6 +23,7 @@ function buildRoster(cfg,days,values,uses){
  }));
  let matched=0,avoidedMisses=0,hasStrong=false;
  for(const [p,person] of cfg.staff.entries()){
+  if(person.kind==='応援要員')continue;
   const level=Math.abs(person.hojo||0);
   const strongSupport=cfg.prioW.h[level-1]===5000;
   hasStrong ||= strongSupport;
@@ -96,7 +97,7 @@ export function optimize(cfg,highs,{deadline=performance.now()+1000*searchLimitS
   if(seconds<=0)return fail('searchLimit','年休の必要回数を確認する時間が足りません。');
   progress({type:'progress',phase:'annual'});
   const probe=highs.solve(model.format([],'annual'),{time_limit:seconds,output_flag:false,mip_rel_gap:0});
-  if(probe.Status==='Infeasible')return fail('conflict','おまかせの年休を追加しても、希望休・固定勤と必要な勤務条件を同時に満たせません。');
+  if(probe.Status==='Infeasible')return fail('conflict','おまかせの年休を追加しても、希望休・指定勤と必要な勤務条件を同時に満たせません。');
   if(probe.Status!=='Optimal')return fail('searchLimit','おまかせに必要な年休の最小回数を確認できませんでした。');
   approved=cfg.staff.map(()=>0);
   for(const {p,name} of model.overflows)approved[p]=Math.round(probe.Columns[name].Primal);
@@ -106,6 +107,9 @@ export function optimize(cfg,highs,{deadline=performance.now()+1000*searchLimitS
   return manual>target||approved?.[p]>0;
  }))return {type:'confirmAnnual',approved:approved??cfg.staff.map(()=>0)};
  const rosters=[], excluded=[];
+ // 追加案が時間切れになった場合に、検証済みの休みを保ったまま担務を再探索する。
+ let fixedRest;
+ let retryWithRest=false;
  let conversionCost;
  const extended=model.conversions.length>0;
 
@@ -124,7 +128,17 @@ export function optimize(cfg,highs,{deadline=performance.now()+1000*searchLimitS
   const phase=extended && option===0?'coverage':'preferences';
   const seconds=Math.min(remaining-800,extended?searchLimitSeconds(cfg)*1000*14/60:remaining-800)/1000;
   if(seconds<=0)break;
-  const result=highs.solve(model.format(excluded,phase,conversionCost,undefined,approved),{time_limit:seconds,output_flag:false,mip_rel_gap:0,...seed});
+  function search(held,limit){
+   const lp=model.format(excluded,phase,conversionCost,undefined,approved,held);
+   return highs.solve(lp,{time_limit:limit,output_flag:false,mip_rel_gap:0,...seed});
+  }
+  let result=search(retryWithRest?fixedRest:[],retryWithRest?Math.min(5,seconds):seconds);
+  if(!retryWithRest && fixedRest && /Time limit/i.test(result.Status) && !Number.isFinite(result.ObjectiveValue)){
+   const retrySeconds=Math.min(5,(deadline-performance.now()-800)/1000);
+   if(retrySeconds<=0)break;
+   retryWithRest=true;
+   result=search(fixedRest,retrySeconds);
+  }
   if(result.Status==='Infeasible'){
    if(!rosters.length)return fail('conflict','担当可否、必要担務、希望休・固定勤務、振替休、連続出勤を同時に満たす案がありません。');
    break;
@@ -135,7 +149,7 @@ export function optimize(cfg,highs,{deadline=performance.now()+1000*searchLimitS
   const secondsLeft=Math.min(2500,deadline-performance.now()-900)/1000;
   if(!solution.issues.length && weights.length && result.Status==='Optimal' && Number.isFinite(result.ObjectiveValue) && secondsLeft>0.05){
    const tieBreak={minimum:result.ObjectiveValue,weights};
-   const refined=highs.solve(model.format(excluded,phase,conversionCost,tieBreak,approved),{time_limit:secondsLeft,output_flag:false,mip_rel_gap:0,...seed});
+   const refined=highs.solve(model.format(excluded,phase,conversionCost,tieBreak,approved,retryWithRest?fixedRest:[]),{time_limit:secondsLeft,output_flag:false,mip_rel_gap:0,...seed});
    if(refined.Status==='Optimal'||/Time limit/i.test(refined.Status)){
     const candidate=decode(cfg,model,refined);
     if(!candidate.issues.length)solution=candidate;
@@ -150,6 +164,10 @@ export function optimize(cfg,highs,{deadline=performance.now()+1000*searchLimitS
     return (date.getUTCMonth()+1)+'/'+date.getUTCDate()+'：'+(cfg.staff[issue.person]?.name??'')+' '+issue.note;
    });
    return fail('validationError',['新方式の結果が独立検証に合格しませんでした。',...details].join('\n'),issues);
+  }
+  if(extended && !retryWithRest && option+1<count){
+   const selected=new Set(choices);
+   fixedRest=model.cells.flat(2).filter(cell=>REST.includes(cell.value)&&selected.has(cell.name)).map(cell=>cell.name);
   }
   const roster=buildRoster(cfg,model.days,values,uses);
   roster.specialTransfers=records;

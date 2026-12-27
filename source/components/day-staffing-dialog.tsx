@@ -51,7 +51,7 @@ export default function DayStaffingDialog({cfg,day,disabled,onSave,onRemove,onSt
  }));
  const people=cfg.staff.map((p,i)=>{
   const fixed=fixedByPerson[i],duty=form?.dutyIndex??-1;
-  const allowed=(!fixed||(duty===-1&&form?.kind==='指定なし'&&(cfg.duty.includes(fixed)||fixed==='補助')))&&
+  const allowed=p.kind!=='応援要員'&&(!fixed||(duty===-1&&form?.kind==='指定なし'&&(cfg.duty.includes(fixed)||fixed==='補助')))&&
    (duty===-2?p.ok.some(Boolean):duty===-1||!!p.ok[duty])&&!otherRows.some(({row})=>row.name?.trim()===p.name.trim());
   return {name:p.name,allowed};
  });

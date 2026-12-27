@@ -20,6 +20,7 @@ export function weeklyCapacity(cfg){
   }
   let capacity=0;
   for(const [p,person] of cfg.staff.entries()){
+   if(person.kind==='応援要員'){capacity+=week.filter(day=>cfg.duty.includes(fixed(person,p,day))).length;continue}
    const limits=restTargetsFor(cfg,person.kind);
    let available=0,maximum=0,otherWork=0;
    for(const day of week){
@@ -44,21 +45,24 @@ export function weeklyCapacity(cfg){
 
 // Broad relaxations are evidence only. They must never become applicable repairs.
 export function* conditionTrials(cfg){
- for(const kind of restKinds){
-  if(!cfg.staff.some(person=>restTargetsFor(cfg,person.kind)[kind]!=null))continue;
+ const limited=restKinds.filter(kind=>cfg.staff.some(person=>restTargetsFor(cfg,person.kind)[kind]!=null));
+ const combinations=limited.map(kind=>[kind]);
+ if(limited.length===2)combinations.push(limited);
+ for(const kinds of combinations){
   const next=structuredClone(cfg);
   for(const limits of [next.restTargets,...Object.values(next.restTargetsByStaffKind??{})]){
-   if(limits)delete limits[kind];
+   if(limits)for(const kind of kinds)delete limits[kind];
   }
-  yield {label:kind+'の上限をおまかせにする',next};
+  const label=kinds.length===2?'廃休・買上の上限を両方おまかせにする':kinds[0]+'の上限をおまかせにする';
+  yield {label,next};
  }
  if(Object.values(cfg.rosterLocks??{}).some(row=>row.length)){
   yield {label:'日・週の固定を外す',next:{...cfg,rosterLocks:undefined}};
  }
- if(cfg.staff.some(person=>person.leaveFixed)){
+ if(cfg.staff.some(person=>person.kind!=='応援要員'&&person.leaveFixed)){
   yield {label:'年休の回数固定を外す',next:{...cfg,staff:cfg.staff.map(person=>({...person,leaveFixed:false}))}};
  }
  if(cfg.hope.some(row=>row.some(Boolean))){
-  yield {label:'希望休・固定勤を外す',next:{...cfg,hope:cfg.hope.map(row=>row.map(()=>''))}};
+  yield {label:'希望休・指定勤を外す',next:{...cfg,hope:cfg.hope.map(row=>row.map(()=>''))}};
  }
 }

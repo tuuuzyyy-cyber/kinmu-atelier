@@ -1,4 +1,4 @@
-import {conditionTrials} from './diagnostic-checks.mjs';
+import {conditionTrials} from './diagnostic-checks.mjs?v=3';
 import {optimize,searchLimitSeconds} from './solve.mjs';
 import {annualPlan,readDays} from './input.mjs';
 import {FLEX_REST} from '../roster-rules.mjs';
@@ -18,19 +18,70 @@ function editableRequests(cfg,preferred){
  return [...ordered.values()];
 }
 
-function* combinations(requests,singles){
- for(const request of requests)yield [request];
- for(const [i,first] of requests.entries()){
-  if(singles.has(first))continue;
-  for(let j=i+1;j<requests.length;j++)if(!singles.has(requests[j]))yield [first,requests[j]];
+// A required duty has exactly one assignee. Each duplicate group of size k
+// needs at least k-1 edits, even if annual targets are relaxed.
+function duplicateDuties(cfg,requests){
+ const groups=new Map();
+ for(const request of requests){
+  if(!cfg.duty.includes(request.value))continue;
+  const key=request.index+':'+request.value;
+  if(!groups.has(key))groups.set(key,[]);
+  groups.get(key).push(request);
  }
+ const repeated=[...groups.values()].filter(group=>group.length>1);
+ return {
+  minimum:repeated.reduce((total,group)=>total+group.length-1,0),
+  members:new Set(repeated.flat())
+ };
+}
+
+function* candidates(requests,fixed,duplicates,singles){
+ const {minimum,members}=duplicates;
+ if(!minimum){
+  for(const target of fixed)if(target.manual<target.person.leave)yield {changes:[],target};
+ }
+ const first=minimum?[...members]:requests;
+ if(minimum<2){
+  for(const request of first)yield {changes:[request]};
+ }
+ // Only look for two-edit solutions that do not include a verified single.
+ const remaining=minimum===2?first:requests;
+ const seen=new Set();
+ for(const request of first){
+  seen.add(request);
+  if(singles.has(request))continue;
+  if(minimum<2){
+   for(const target of fixed){
+    if(singles.has(target))continue;
+    const removesLeave=request.person===target.p&&['年休','計年'].includes(request.value);
+    if(target.manual-Number(removesLeave)<target.person.leave)yield {changes:[request],target};
+   }
+  }
+  for(const other of remaining){
+   if(seen.has(other)||singles.has(other))continue;
+   yield {changes:[request,other]};
+  }
+ }
+}
+
+function modifiedInput(cfg,changes,target){
+ const next={...cfg};
+ if(changes.length){
+  next.hope=cfg.hope.slice();
+  for(const {person,index} of changes){
+   if(next.hope[person]===cfg.hope[person])next.hope[person]=cfg.hope[person].slice();
+   next.hope[person][index]='';
+  }
+ }
+ if(target)next.staff=cfg.staff.map((person,p)=>p===target.p?{...person,leaveFixed:false}:person);
+ return next;
 }
 
 function annualConflicts(cfg,days){
  const annual=value=>value==='年休'||value==='計年';
  const findings=[];
  for(const [p,person] of cfg.staff.entries()){
-  if(!person.leaveFixed)continue;
+  if(person.kind==='応援要員'||!person.leaveFixed)continue;
   let specified=0,available=0;
   for(const day of days){
    const hope=cfg.hope[p]?.[day.index];
@@ -41,15 +92,18 @@ function annualConflicts(cfg,days){
   const prefix=person.name+'さんは年休・計年を'+person.leave+'回に固定しています。';
   const {limit}=annualPlan(cfg,p);
   if(specified>limit)findings.push(prefix+'希望休・勤務表の固定で既に'+specified+'日が指定されています。日・週の固定を確認してください。');
-  else if(limit>available)findings.push(prefix+'土日祝とほかの指定を除くと、年休を置けるのは最大'+available+'日です。「職員・担当可否」で「回数固定」を外すか、回数を減らしてください。');
+  else if(limit>available)findings.push(prefix+'土日祝とほかの指定を除くと、年休を置けるのは最大'+available+'日です。「職員別設定」で「回数固定」を外すか、回数を減らしてください。');
  }
  return findings;
 }
 
 export function diagnose(cfg,preferred,highs,post){
- const end=performance.now()+searchLimitSeconds(cfg)*1000;
+ const seconds=Math.max(60,searchLimitSeconds(cfg));
+ const end=performance.now()+seconds*1000;
+ // The solver also uses the limit internally. Keep the saved setting on repair.cfg.
+ const solve=(next,deadline)=>optimize({...next,searchLimitSeconds:seconds},highs,{count:1,deadline});
  const repairs=[],singles=new Set();
- let tested=0,unknown=0,depth=0;
+ let tested=0,unknown=0;
  const checks=[];
  const summary=message=>({repairs,tested,unknown,message,checks});
  const annual=annualConflicts(cfg,readDays(cfg));
@@ -67,7 +121,7 @@ export function diagnose(cfg,preferred,highs,post){
   }
   post({type:'progress',tested:++tested,label});
   const duration=Math.min(5000,Math.max(1000,remaining/(trials.length-i)));
-  const result=optimize(next,highs,{count:1,deadline:performance.now()+duration});
+  const result=solve(next,performance.now()+duration);
   if(result.rosters?.some(r=>r.verified))checks.push(label+'と成立を確認しました。');
   else if(result.failureKind==='conflict')checks.push(label+'だけでは条件が両立しません。');
   else if(result.failureKind==='inputError')checks.push(label+'場合も入力の確認が必要です。');
@@ -78,42 +132,40 @@ export function diagnose(cfg,preferred,highs,post){
   post({type:'checks',checks});
  }
  if(issue)return summary('増員指定と上限、日・週の固定を確認してください。');
- // Try the most restrictive individual targets first, leaving time for request repairs.
- const annualEnd=performance.now()+(end-performance.now())/3;
- const fixed=cfg.staff.map((person,p)=>({person,p})).filter(({person,p})=>person.leaveFixed&&annualPlan(cfg,p).manual<person.leave)
+ const requests=editableRequests(cfg,preferred);
+ const duplicates=duplicateDuties(cfg,requests);
+ if(duplicates.minimum>2){
+  return summary('固定担務の重複を解消するには少なくとも'+duplicates.minimum+'件の変更が必要です。修正案の上限は2件です。');
+ }
+ const fixed=cfg.staff.map((person,p)=>({person,p,manual:annualPlan(cfg,p).manual}))
+  .filter(({person,manual})=>person.kind!=='応援要員'&&person.leaveFixed&&manual<=person.leave)
   .sort((a,b)=>b.person.leave-a.person.leave);
- for(const {person,p} of fixed){
-  const remaining=annualEnd-performance.now();
-  if(remaining<1000||repairs.length>=2)break;
-  const next={...cfg,staff:cfg.staff.map((item,index)=>index===p?{...item,leaveFixed:false}:item)};
-  const label=person.name+'さんの年休'+person.leave+'回の「回数固定」を外す';
-  post({type:'progress',tested:++tested,label});
-  const result=optimize(next,highs,{count:1,deadline:performance.now()+Math.min(remaining,5000)});
+ for(const {changes,target} of candidates(requests,fixed,duplicates,singles)){
+  const count=changes.length+Number(!!target);
+  if(end-performance.now()<1000)return summary('診断時間に達しました。'+count+'件変更の候補が残っています。');
+  const next=modifiedInput(cfg,changes,target);
+  const titles=changes.map(c=>c.title);
+  const annualLabel=target?target.person.name+'さんの年休'+target.person.leave+'回の「回数固定」を外す':'';
+  if(target)titles.unshift(annualLabel);
+  post({type:'progress',tested:++tested,label:count+'件変更（'+titles.join('、')+'）'});
+  const result=solve(next,Math.min(end,performance.now()+(target?5000:15000)));
   const roster=result.rosters?.find(r=>r.verified);
-  if(roster){
-   const actual=roster.values[p].filter(v=>v==='年休'||v==='計年').length;
-   if(actual!==person.leave)repairs.push({cfg:next,roster,label:label+'と、年休・計年を'+actual+'回配置して成立しました。',count:1});
-  }else if(!['inputError','conflict'].includes(result.failureKind))unknown++;
- }
- for(const changes of combinations(editableRequests(cfg,preferred),singles)){
-  depth=changes.length;
-  if(end-performance.now()<1000)return summary('診断時間に達しました。'+depth+'件変更の候補が残っています。');
-  const hope=cfg.hope.slice();
-  for(const {person,index} of changes){
-   if(hope[person]===cfg.hope[person])hope[person]=hope[person].slice();
-   hope[person][index]='';
+  if(!roster){
+   if(!['inputError','conflict'].includes(result.failureKind))unknown++;
+   continue;
   }
-  const next={...cfg,hope};
-  tested++;
-  post({type:'progress',tested,label:depth+'件変更（'+changes.map(c=>c.title).join('、')+'）'});
-  const result=optimize(next,highs,{count:1,deadline:Math.min(end,performance.now()+15000)});
-  const roster=result.rosters?.find(r=>r.verified);
-  if(roster){
-   const label=changes.map(c=>c.title+'：'+c.value+' → '+roster.values[c.person][c.index]).join('、');
-   repairs.push({cfg:next,roster,label,count:depth});
-   if(depth===1)singles.add(changes[0]);
-   if(repairs.length===3)return summary('成立する修正案を3案確認しました。');
-  }else if(!['inputError','conflict'].includes(result.failureKind))unknown++;
+  const labels=changes.map(c=>c.title+'：'+c.value+' → '+roster.values[c.person][c.index]);
+  if(target){
+   const actual=roster.values[target.p].filter(v=>v==='年休'||v==='計年').length;
+   if(actual===target.person.leave)continue;
+   labels.unshift(annualLabel+'（修正後の年休・計年は'+actual+'回）');
+  }
+  repairs.push({cfg:next,roster,label:labels.join('、'),count});
+  if(count===1)singles.add(target??changes[0]);
+  if(repairs.length===3)return summary('成立する修正案を3案確認しました。');
  }
- return summary(repairs.length?'成立する修正案を選んでください。':tested?'個別の修正案は確認できませんでした。':'変更できる希望休・固定勤がありません。');
+ if(repairs.length)return summary('成立する修正案を選んでください。');
+ if(unknown)return summary('判定保留の候補があります。探索時間上限を延ばして再度お試しください。');
+ if(!requests.length&&!fixed.length)return summary('変更できる希望休・指定勤や年休の回数固定がありません。条件別の試算を確認してください。');
+ return summary('2件以内の変更で成立する修正案は確認できませんでした。条件別の試算を確認してください。');
 }

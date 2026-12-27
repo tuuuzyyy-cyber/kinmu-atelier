@@ -33,11 +33,11 @@ function inspect(cfg,day){
   if(hope&&lock&&hope!==lock&&!(hope===FLEX_REST&&['年休','週休','非番','祝日休'].includes(lock)))
    return conflict(person.name+'さんの希望と勤務表の固定が重なっています。');
   const value=lock||hope;
-  if(!value){available.push(p);continue}
+  if(!value){if(person.kind!=='応援要員')available.push(p);continue}
   if(value===SUPPORT){support.add(p);continue}
   const duty=cfg.duty.indexOf(value);
   if(duty<0)continue;
-  if(!required.includes(duty)||!person.ok[duty])
+  if(!required.includes(duty)||(person.kind!=='応援要員'&&!person.ok[duty]))
    return conflict(person.name+'さんの固定勤「'+value+'」と配置担務・担当可否を確認してください。');
   if(fixed.has(duty))return conflict('「'+value+'」の固定勤が重複しています。');
   fixed.set(duty,p);
@@ -60,7 +60,7 @@ function inspect(cfg,day){
    support.add(p);
   }else if(duty!=null){
    if(!staff[p].ok[duty]||(!available.includes(p)&&held!==duty)||(fixed.has(duty)&&fixed.get(duty)!==p))
-    return conflict(entry.name+'さんを「'+cfg.duty[duty]+'」に配置できません。希望休・固定勤と担当可否を確認してください。');
+    return conflict(entry.name+'さんを「'+cfg.duty[duty]+'」に配置できません。希望休・指定勤と担当可否を確認してください。');
    fixed.set(duty,p);
   }else{
    if(!available.includes(p)&&held===undefined)return conflict(entry.name+'さんの増員と休み・補助が重なっています。');

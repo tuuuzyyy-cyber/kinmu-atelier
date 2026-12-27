@@ -1,5 +1,5 @@
 export const restKinds=['廃休','買上'];
-export const restStaffKinds=['本務者','非常勤'];
+export const restStaffKinds=['本務者','非常勤','応援要員'];
 
 export function restTargetsFor(cfg,staffKind){
  const group=restStaffKinds.includes(staffKind)?cfg.restTargetsByStaffKind?.[staffKind]:undefined;
@@ -41,7 +41,7 @@ export function targetIssue(cfg){
   .filter(day=>day>=cfg.startNum&&day<=cfg.endNum).sort((a,b)=>a-b);
  for(const kind of restKinds){
   const datesByPerson=new Map();
-  const noneAllowed=cfg.staff.every(person=>restTargetsFor(cfg,person.kind)[kind]===0);
+  const noneAllowed=cfg.staff.every(person=>person.kind==='応援要員'||restTargetsFor(cfg,person.kind)[kind]===0);
   for(const day of dates){
    const rows=cfg.extraRaw.filter(row=>row.num===day&&row.kind===kind);
    const locks=(cfg.rosterLocks?.[day]??[]).filter(c=>(c.restUse?.kind??({'週休':'廃休','非番':'買上'}[c.restLabel]))===kind);
@@ -75,7 +75,7 @@ export function targetSummary(cfg,uses){
  }
  if(!Object.keys(cfg.restTargetsByStaffKind??{}).length)return format(undefined,entries);
  const groupOf=person=>restStaffKinds.includes(person?.kind)?person.kind:'';
- return [...restStaffKinds,''].filter(kind=>cfg.staff.some(person=>groupOf(person)===kind)).map(kind=>{
+ return [...restStaffKinds,''].filter(kind=>kind!=='応援要員'&&cfg.staff.some(person=>groupOf(person)===kind)).map(kind=>{
   const matching=entries.filter(([key])=>groupOf(cfg.staff[Number(key.split(':')[0])])===kind);
   return (kind||'区分未指定')+'：'+format(kind,matching);
  }).join(' ／ ');

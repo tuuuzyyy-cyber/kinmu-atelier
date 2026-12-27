@@ -10,6 +10,7 @@ export function validateRoster(cfg,values,uses={},records=[],baseline=false) {
      values.some(row => !Array.isArray(row) || row.length !== days.length)) return ['勤務表の行・列が入力と一致しません。'];
  if(!baseline){
   for(const [p,person] of cfg.staff.entries()){
+   if(person.kind==='応援要員')continue;
    const plan=annualPlan(cfg,p,values[p]);
    for(const day of days){
     if(['年休','計年'].includes(cfg.hope[p]?.[day.index])&&!['年休','計年'].includes(values[p][day.index]))
@@ -30,6 +31,15 @@ export function validateRoster(cfg,values,uses={},records=[],baseline=false) {
  const scheduled = value => value==='補助'||cfg.duty.includes(value);
  for (let p=0; p<cfg.staff.length; p++) {
   const row = values[p], person = cfg.staff[p];
+  if(person.kind==='応援要員'){
+   for(const {index:d,date,required} of days){
+    const value=row[d],lock=cfg.rosterLocks?.[date]?.find(c=>c.name===person.name);
+    if(value!==(cfg.hope[p]?.[d]||'')||(value&&!required.includes(cfg.duty.indexOf(value)))||
+       uses[p+':'+d]||(lock&&(lock.value!==value||lock.restUse||lock.restLabel)))
+     reject(p,d,'応援要員は固定勤の担務のみ配置できます。');
+   }
+   continue;
+  }
   let consecutive=0;
   for (const day of days) {
    const d=day.index, value=row[d], raw=cfg.hope[p]?.[d], wanted=raw==='計年'?'年休':raw||'';
@@ -152,6 +162,7 @@ export function evaluatePreferences(cfg,values,rules) {
  let restDays=0,matching=0,nextTotal=0,nextMisses=0,gapDistance=0;
  for(const [p,row] of values.entries()){
   const person=cfg.staff[p], rests=row.map(v=>REST.includes(v));
+  if(person.kind==='応援要員')continue;
   let previous=-1;
   for(let d=0;d<row.length;d++){
    if(person.pat && rests[d]){

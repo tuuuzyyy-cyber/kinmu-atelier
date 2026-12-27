@@ -1,6 +1,8 @@
 'use client';
 
 import {useState} from 'react';
+import {Select} from 'radix-ui';
+import {Check,ChevronDown} from 'lucide-react';
 import {SEASONAL_LEAVE,canRequestSeasonalLeave,dutiesForDay,FLEX_REST,restLabelForDisplay} from '../public/roster-rules.mjs';
 import {dateFromDay,isoDay} from '../lib/roster-dates';
 import StaffRestResult from './staff-rest-result';
@@ -32,7 +34,7 @@ export default function StaffInputDialog({cfg,person,day,roster,verifiedRoster,o
  const fixedElsewhere=new Set(fixedByPerson.filter((_,index)=>index!==person));
  const otherDuties=new Set(rows.filter(({index})=>index!==existing?.index).flatMap(({row})=>row.dutyIndex!=null?[row.dutyIndex]:[]));
  const activeDuties=dutiesForDay(cfg,day).required;
- const dutyOptions=cfg.duty.map((name,index)=>({name,index,allowed:!!name&&!!staff.ok[index]&&!excluded.has(name)&&!fixedElsewhere.has(name)&&!otherDuties.has(index)}));
+ const dutyOptions=cfg.duty.map((name,index)=>({name,index,allowed:!!name&&(staff.kind==='応援要員'||!!staff.ok[index])&&!excluded.has(name)&&!fixedElsewhere.has(name)&&!otherDuties.has(index)}));
  const restLabel=mode==='廃休'?'週休':'非番';
  const weekStart=cfg.startNum+Math.floor(j/7)*7;
  const usingExisting:StaffingEntry|undefined=existing?.row.kind===mode?existing?.row:undefined;
@@ -68,6 +70,31 @@ export default function StaffInputDialog({cfg,person,day,roster,verifiedRoster,o
  const canSave=!disabled&&!locked&&(!wantsReplacement||confirmed)&&(mode==='hope'?hopeAllowed:restAllowed&&!sameRest);
  const title=mode==='hope'?'休み・固定勤務を指定':'廃休・買上を指定';
 
+ if(staff.kind==='応援要員'){
+  const valid=!hope||dutyOptions.some(o=>o.name===hope&&o.allowed&&activeDuties.includes(o.index));
+  return <form className="unified-input-form" onSubmit={e=>{e.preventDefault();if(valid&&!locked&&!disabled)onHope(hope)}}>
+   <h2>応援要員の固定勤</h2><p>{staff.name}さん · {isoDay(day)}</p>
+   <label>固定する担務<select data-dialog-hint="応援要員は当日の担務を選択します。勤務しない日は指定なしにします。" data-dialog-detail="休暇や補助は入りません。欠区とほかの人が固定済みの担務は選べません。" value={hope} disabled={locked||disabled} onChange={e=>setHope(e.target.value)}>
+    <option value="">指定なし（空欄）</option>
+    {previous&&!cfg.duty.includes(previous)&&<option disabled value={previous}>{previous}（解除してください）</option>}
+    {dutyOptions.map(({name,index,allowed})=><option key={index} disabled={!allowed||!activeDuties.includes(index)} value={name}>{name}</option>)}
+   </select></label>
+   <p>{locked?'先に勤務表の固定を解除してください。':!valid?'この指定は使えません。別の担務または指定なしを選んでください。':'指定のない日は空欄です。応援要員の連勤日数はご自身で確認してください。'}</p>
+   {existing&&!locked&&<button type="button" className="button secondary" disabled={disabled} onClick={e=>onRemove(existing.index,e.currentTarget)}>以前の増員指定を解除</button>}
+   <button className="button primary" disabled={!valid||disabled||locked} type="submit">保存</button>
+  </form>
+ }
+ const choices=[
+  {value:'',label:'自動配置（指定なし）',disabled:false},
+  ...[FLEX_REST,'年休','特別休',...SEASONAL_LEAVE,'非番','週休','祝日休','補助','研修','出張'].map(value=>({
+   value,label:restLabelForDisplay(value),
+   disabled:SEASONAL_LEAVE.includes(value)?!seasonalAllowed:value==='年休'?annualLeaveUnavailable:value==='非番'&&weekday===0
+  })),
+  ...dutyOptions.map(({name,index,allowed})=>({
+   value:name,label:(name||'担務'+(index+1))+(excluded.has(name)?'（欠区）':''),
+   disabled:!allowed||!activeDuties.includes(index)
+  }))
+ ];
  return <form className="unified-input-form" onSubmit={e=>{
   e.preventDefault();
   if(!canSave)return;
@@ -77,15 +104,30 @@ export default function StaffInputDialog({cfg,person,day,roster,verifiedRoster,o
   <h2>{title}</h2>
   <p>{staff.name}さん · {isoDay(day).replaceAll('-','/')}</p>
   {locked&&<p data-dialog-hint="固定中の日です。内容を変更するには勤務表で日の固定を解除してください。" data-dialog-detail="変更したい日付を勤務表で確認し、固定を解除してからこのマスを開き直します。" className="info-box">勤務表を固定した日です。編集するには勤務表で固定を解除してください。</p>}
-  <label>入力の種類<select data-dialog-hint="この職員に登録する内容を「希望休・固定勤」「廃休」「買上」から選びます。" data-dialog-detail="個人の休みや担務を決めたいときは「希望休・固定勤」を選びます。" value={mode} disabled={disabled||locked} onChange={e=>modeChange(e.target.value as typeof mode)}>
-   <option value="hope">希望休・固定勤</option><option disabled={noCancellation}>廃休</option><option disabled={noBuyout}>買上</option>
+  <label>入力の種類<select className="staff-input-mode" data-dialog-hint="この職員に登録する内容を「希望休・指定勤」「廃休」「買上」から選びます。" data-dialog-detail="個人の休みや担務を決めたいときは「希望休・指定勤」を選びます。" value={mode} disabled={disabled||locked} onChange={e=>modeChange(e.target.value as typeof mode)}>
+   <option value="hope">希望休・指定勤</option><option disabled={noCancellation}>廃休</option><option disabled={noBuyout}>買上</option>
   </select></label>
   {!existing&&usedRest&&mode==='hope'&&<StaffRestResult result={usedRest}/>}
-  {mode==='hope'?<label>休み・固定勤務<select data-dialog-hint="希望する休みや固定する担務を選びます。冬休・夏休は月曜〜金曜に指定できます。「自動配置（指定なし）」で希望の指定を外せます。" data-dialog-detail="冬休・夏休は月曜〜金曜の祝日も指定でき、年休の回数には含みません。指定を外すと、作成時にその日の配置を再び選べます。" value={hope} disabled={disabled||locked} onChange={e=>setHope(e.target.value)}>
-   <option value="">自動配置（指定なし）</option>
-   {[FLEX_REST,'年休','特別休',...SEASONAL_LEAVE,'非番','週休','祝日休','補助','研修','出張'].map(value=><option key={value} value={value} disabled={SEASONAL_LEAVE.includes(value)?!seasonalAllowed:value==='年休'?annualLeaveUnavailable:value==='非番'&&weekday===0}>{restLabelForDisplay(value)}</option>)}
-   {dutyOptions.map(({name,index,allowed})=><option key={index} value={name} disabled={!allowed||!activeDuties.includes(index)}>{name||'担務'+(index+1)}{excluded.has(name)?'（欠区）':''}</option>)}
-  </select></label>:<>
+  {mode==='hope'?<div className="hope-choice-field">
+   <span>休み・固定勤務</span>
+   <Select.Root value={String(choices.findIndex(item=>item.value===hope))} disabled={disabled||locked}
+    onValueChange={key=>{const item=choices[Number(key)];if(item&&!item.disabled)setHope(item.value)}}>
+    <Select.Trigger aria-label="休み・固定勤務" className="hope-choice-trigger" data-dialog-hint="希望する休みや固定する担務を選びます。冬休・夏休は月曜〜金曜に指定できます。「自動配置（指定なし）」で希望の指定を外せます。" data-dialog-detail="冬休・夏休は月曜〜金曜の祝日も指定でき、年休の回数には含みません。指定を外すと、作成時にその日の配置を再び選べます。">
+     <Select.Value>{choices.find(item=>item.value===hope)?.label??hope}</Select.Value>
+     <Select.Icon className="hope-choice-icon"><ChevronDown size={17}/></Select.Icon>
+    </Select.Trigger>
+    <Select.Portal>
+     <Select.Content className="hope-choice-list" position="popper" sideOffset={4} collisionPadding={12} aria-label="休み・固定勤務">
+      <Select.Viewport className="hope-choice-scroll">
+       {choices.map((item,i)=><Select.Item key={i} value={String(i)} disabled={item.disabled} className="hope-choice-item">
+        <Select.ItemText>{item.label}</Select.ItemText>
+        <Select.ItemIndicator className="hope-choice-icon"><Check size={17}/></Select.ItemIndicator>
+       </Select.Item>)}
+      </Select.Viewport>
+     </Select.Content>
+    </Select.Portal>
+   </Select.Root>
+  </div>:<>
    {usingExisting&&<StaffRestResult result={usedRest?.kind===mode?usedRest:undefined}/>}
    <label>担当区<select data-dialog-hint="廃休・買上で入る担当区または「補助」を選びます。" data-dialog-detail="「自動」は担当可能な区を選びます。「補助」はこの職員を補助に配置します。" value={duty} disabled={disabled||locked} onChange={e=>setDuty(e.target.value==='補助'?'補助':Number(e.target.value))}>
     <option value={-1}>自動</option>

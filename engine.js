@@ -1053,7 +1053,7 @@ function runsStillPossible(tasks, at) {
   return true;
 }
 
-// 未配置の年休を連勤解消に先行使用する。設定回数・希望休・固定勤・必要担務を守る。
+// 未配置の年休を連勤解消に先行使用する。設定回数・希望休・指定勤・必要担務を守る。
 // 最初の上限超過区間には必ず休みが必要。その区間の平日だけを分岐し、失敗時は全て戻す。
 function placeRunBreakingLeave(nodeState) {
   checkCalculationTime();
@@ -3833,7 +3833,7 @@ function generateRoster(e, emit, pass, options) {
       if (fixedNonban || requestedNonban) {
         var person = fixedNonban || requestedNonban;
         emit({type:'error',failureKind:'conflict',message:fmtMD(num)+'：日曜日に'+person.name+'さんの非番が指定されています。'+
-          (fixedNonban?'勤務表で日付の固定を解除してください。':'希望休・固定勤で非番を変更してください。')});
+          (fixedNonban?'勤務表で日付の固定を解除してください。':'希望休・指定勤で非番を変更してください。')});
         return;
       }
     }
