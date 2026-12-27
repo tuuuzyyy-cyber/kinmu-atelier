@@ -101,7 +101,7 @@ export function diagnose(cfg,preferred,highs,post){
  const seconds=Math.max(60,searchLimitSeconds(cfg));
  const end=performance.now()+seconds*1000;
  // The solver also uses the limit internally. Keep the saved setting on repair.cfg.
- const solve=(next,deadline)=>optimize({...next,searchLimitSeconds:seconds},highs,{count:1,deadline});
+ const solve=(next,deadline)=>optimize({...next,searchLimitSeconds:seconds},highs,{count:1,deadline,diagnostic:true});
  const repairs=[],singles=new Set();
  let tested=0,unknown=0;
  const checks=[];

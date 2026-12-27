@@ -147,6 +147,9 @@ export function createModel(input) {
  function reward(vars,weight) { if (weight) objective.push(...terms(vars,weight)); }
  const workdayGaps=[];
  const conversions=[];
+ const byPerson=cfg.staff.map(()=>[]);
+ const byCell=cfg.staff.map(()=>days.map(()=>[]));
+ const byDate=days.map(()=>[]);
  const overflows=[];
  const staffTargets=cfg.staff.map(person=>restTargetsFor(cfg,person.kind));
  const periodEntry={kind:'自動（廃休・買上あり）',count:1,autoDuty:true};
@@ -160,6 +163,8 @@ export function createModel(input) {
  const firstLeaveWeight = leaveWeight * (slots + 1);
  const flexWeight = firstLeaveWeight * (staffCount + 1);
  const isScheduled = value => value === SUPPORT || cfg.duty.includes(value);
+  const dutyCount = days.reduce((sum,day) => sum + day.required.length -
+    cfg.staff.filter((s,i)=>s.kind==='応援要員'&&cfg.duty.includes(cfg.hope[i]?.[day.index])).length,0) / cfg.staff.filter(s=>s.kind!=='応援要員').length;
  for (let p=0; p<staffCount; p++) {
   const person = cfg.staff[p], row = cells[p], targets=staffTargets[p];
   if(person.kind==='応援要員'){
@@ -252,12 +257,16 @@ export function createModel(input) {
         const movedRest=day.weekday===0?'週休':'非番';
         add([[name,1],...terms(select(p,source.index,v=>day.off&&!day.holiday?v===movedRest:['年休','週休','非番'].includes(v)),-1)],'<=',0);
        }
-       conversions.push({name,p,d,source:source.index,label,type,entry});
+       const use={name,p,d,source:source.index,label,type,entry};
+       conversions.push(use);
+       byPerson[p].push(use);
+       byCell[p][d].push(use);
+       byDate[d].push(use);
        reward([name],-1);
       }
      }
     }
-    add(terms(conversions.filter(u=>u.p===p&&u.d===d).map(u=>u.name)),'<=',1);
+    add(terms(byCell[p][d].map(u=>u.name)),'<=',1);
    }
    if (person.nightAfter && d+1<days.length) {
     for (const rule of nextDayRulesFor(cfg.duty,cfg.nextDayRules)) {
@@ -287,14 +296,14 @@ export function createModel(input) {
   for(const day of days){
    const lock=cfg.rosterLocks?.[day.date]?.find(c=>c.name===person.name);
    if(!lock)continue;
-   const candidates=conversions.filter(u=>u.p===p && u.d===day.index);
+   const candidates=byCell[p][day.index];
    if(lock.restUse||lock.restLabel){
     add(terms(candidates.filter(u=>u.label===(lock.restUse?.label??lock.restLabel) && (!lock.restUse||(cfg.startNum+u.source===lock.restUse.source &&
      (u.label==='週休'?'廃休':'買上')===lock.restUse.kind))).map(u=>u.name)),'=',1);
    }else if(candidates.length)add(terms(candidates.map(u=>u.name)),'=',0);
   }
   for (const day of days){
-   const usingSource=conversions.filter(u=>u.p===p && u.source===day.index);
+   const usingSource=byPerson[p].filter(u=>u.source===day.index);
    if(usingSource.length>1)add(terms(usingSource.map(u=>u.name)),'<=',1);
   }
   for (let start=0; start<days.length; start+=7) {
@@ -309,14 +318,14 @@ export function createModel(input) {
      if(weekend&&!weekend.holiday)substitutions.push(...select(p,fixedHoliday[0].index,v=>v===label));
     }
     const earned = !weekend || weekend.holiday ? [] : select(p,weekend.index,isScheduled);
-    const used=conversions.filter(u=>u.p===p && u.d>=start && u.d<start+7 && u.label===label);
+    const used=byPerson[p].filter(u=>u.d>=start && u.d<start+7 && u.label===label);
     add([...terms(substitutions),...terms(used.map(u=>u.name)),...terms(earned,-1)], '=', 0);
    }
   }
   for (let d=0; d+5<days.length; d++) {
    const work = days.slice(d,d+6).flatMap(day => select(p,day.index,value => isScheduled(value) || OTHER_WORK.includes(value)));
    const sameWeek=Math.floor(d/7)===Math.floor((d+5)/7);
-   const used=sameWeek?conversions.filter(u=>u.p===p && u.d>=d && u.d<d+6):[];
+   const used=sameWeek?byPerson[p].filter(u=>u.d>=d && u.d<d+6):[];
    add([...terms(work),...terms(used.map(u=>u.name),-1)], '<=', 5);
    if(sameWeek && d%7===0) {
     const week=days.slice(d,d+7).flatMap(day=>select(p,day.index,value=>isScheduled(value)||OTHER_WORK.includes(value)));
@@ -336,8 +345,6 @@ export function createModel(input) {
   reward([below,above],-2*strongWeight);
 
   // 均等化は優先度100より下の目的とし、勤務回数の偏りを抑える。
-  const dutyCount = days.reduce((sum,day) => sum + day.required.length -
-    cfg.staff.filter((s,i)=>s.kind==='応援要員'&&cfg.duty.includes(cfg.hope[i]?.[day.index])).length,0) / cfg.staff.filter(s=>s.kind!=='応援要員').length;
   const load = days.flatMap(day => select(p,day.index,value => cfg.duty.includes(value)));
   const deviation = 'deviation_' + p;
   add(terms(load).concat([[deviation,-1]]), '<=', dutyCount);
@@ -345,15 +352,15 @@ export function createModel(input) {
   reward([deviation],-0.5);
  }
  for (const day of days) {
-  const pooled=!targetActive && !conversions.some(u=>u.d===day.index&&u.entry===periodEntry) && day.extra.every(entry=>isAutomaticCoverage(entry)&&!entry.name&&entry.dutyIndex==null&&entry.restSourceNum==null);
+  const pooled=!targetActive && !byDate[day.index].some(u=>u.entry===periodEntry) && day.extra.every(entry=>isAutomaticCoverage(entry)&&!entry.name&&entry.dutyIndex==null&&entry.restSourceNum==null);
   if(pooled && day.autoSlots){
    const occupied=cfg.staff.flatMap((_,p)=>select(p,day.index,value=>cfg.duty.includes(value)));
    add(terms(occupied),'>=',day.autoSlots);
   }
   if(pooled)for(const [type,count] of [['duty',day.autoSlots],['support',day.supportSlots]]){
-   if(count)add(terms(conversions.filter(u=>u.entry!==periodEntry&&u.d===day.index&&u.type===type).map(u=>u.name)),'<=',count);
+   if(count)add(terms(byDate[day.index].filter(u=>u.entry!==periodEntry&&u.type===type).map(u=>u.name)),'<=',count);
   }
-  const assigned=cfg.staff.map((_,p)=>conversions.filter(u=>u.p===p&&u.d===day.index&&u.entry===periodEntry).map(u=>u.name));
+  const assigned=cfg.staff.map((_,p)=>byCell[p][day.index].filter(u=>u.entry===periodEntry).map(u=>u.name));
   for(const [i,entry] of day.extra.entries()){
    if(pooled)continue;
    const reserves=[];
@@ -363,7 +370,7 @@ export function createModel(input) {
     const name='reserve_'+day.index+'_'+i+'_'+p;
     bin(name);reserves.push(name);assigned[p].push(name);
     add([[name,1],...terms(eligible,-1)],'<=',0);
-    const paid=conversions.filter(u=>u.p===p&&u.entry===entry);
+    const paid=byPerson[p].filter(u=>u.entry===entry);
     add([...terms(paid.map(u=>u.name)),[name,-1]],explicitConversion(entry)?'=':'<=',0);
    }
    add(terms(reserves),'=',entry.count);
@@ -433,7 +440,7 @@ export function createModel(input) {
  }
  for(let p=0;p<staffCount;p++){
   for(const [group,label] of ['週休','非番',''].entries()){
-   const vars=conversions.filter(u=>u.p===p&&(!label||u.label===label)).map(u=>u.name);
+   const vars=byPerson[p].filter(u=>(!label||u.label===label)).map(u=>u.name);
    if(!vars.length)continue;
    const limit=staffTargets[p][restKinds[group]];
    if(label&&limit!=null)add(terms(vars),'<=',limit);
@@ -443,6 +450,8 @@ export function createModel(input) {
    coverage.push([penalty,label?-totalBound:-1]);
   }
  }
+ // The same constraints and binary variables are shared by all candidate searches.
+ let body,variables;
  return {cells,days,conversions,periodEntry,coverage,requests,transfers,overflows,
   format(excluded,phase,conversionCost,tieBreak,approved=[],fixedRest=[]) {
   const cuts = excluded.map((names,i) => ' distinct_' + i + ': ' + expression(terms(names)) + ' <= ' + (names.length-1));
@@ -462,7 +471,7 @@ export function createModel(input) {
    cuts.push(' keep_score: '+expression(score)+' >= '+tieBreak.minimum);
    score=tieBreak.weights;
   }
-  return ['Maximize',' score: ' + expression(score),'Subject To',...constraints,...cuts,
-   'Bounds',' zero = 0','Binary',' ' + binary.join('\n '),'End',''].join('\n');
+  return ['Maximize',' score: ' + expression(score),'Subject To',(body??=constraints.join('\n')),...cuts,
+   'Bounds',' zero = 0','Binary',(variables??=' ' + binary.join('\n ')),'End',''].join('\n');
  }};
 }

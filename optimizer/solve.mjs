@@ -1,3 +1,4 @@
+import {ordinaryCoverage} from './ordinary.mjs';
 import {targetSummary} from './rest-targets.mjs';
 import {applyTransfers} from './special.mjs';
 import {createModel} from './model.mjs';
@@ -84,11 +85,22 @@ function decode(cfg,model,result){
  return {values,choices,cost,uses,records,issues};
 }
 
-export function optimize(cfg,highs,{deadline=performance.now()+1000*searchLimitSeconds(cfg),progress=()=>{},checkpoint=()=>{},count=3,reference,random=Math.random,confirmAnnual=false,approved}={}){
+export function optimize(cfg,highs,{deadline=performance.now()+1000*searchLimitSeconds(cfg),progress=()=>{},checkpoint=()=>{},count=3,reference,random=Math.random,confirmAnnual=false,diagnostic=false,approved}={}){
  if(!supportsOptimization(cfg))return fail('inputError','開始日（日曜日）・14～28日の期間・増員人数・休みの曜日・固定セルの値を確認してください。');
  const began=performance.now();
  const model=createModel(cfg);
  if(model.error)return fail('inputError',model.error);
+ // Each required duty is an equality, even on days with extra staffing.
+ for(const day of model.days){
+  const fixed=new Set();
+  for(const row of model.cells){
+   const items=row[day.index];
+   if(items.length!==1||!cfg.duty.includes(items[0].value))continue;
+   const duty=items[0].value;
+   if(fixed.has(duty))return fail('conflict','第'+(day.index+1)+'日目の「'+duty+'」が複数の職員に指定されています。');
+   fixed.add(duty);
+  }
+ }
  const shortage=weeklyRestShortage(cfg,model.days);
  if(shortage)return fail('conflict',shortage);
  // Minimize excess before comparing preferences. Pin the same counts for every option.
@@ -132,7 +144,11 @@ export function optimize(cfg,highs,{deadline=performance.now()+1000*searchLimitS
    const lp=model.format(excluded,phase,conversionCost,undefined,approved,held);
    return highs.solve(lp,{time_limit:limit,output_flag:false,mip_rel_gap:0,...seed});
   }
-  let result=search(retryWithRest?fixedRest:[],retryWithRest?Math.min(5,seconds):seconds);
+  const quick=!diagnostic&&phase==='coverage'&&!compare
+   ? ordinaryCoverage(cfg,model,performance.now()+Math.min(120,seconds*100)):undefined;
+  const availableSeconds=Math.min(seconds,(deadline-performance.now()-800)/1000);
+  if(!quick&&availableSeconds<=0)break;
+  let result=quick?{Status:'Optimal'}:search(retryWithRest?fixedRest:[],retryWithRest?Math.min(5,availableSeconds):availableSeconds);
   if(!retryWithRest && fixedRest && /Time limit/i.test(result.Status) && !Number.isFinite(result.ObjectiveValue)){
    const retrySeconds=Math.min(5,(deadline-performance.now()-800)/1000);
    if(retrySeconds<=0)break;
@@ -145,7 +161,12 @@ export function optimize(cfg,highs,{deadline=performance.now()+1000*searchLimitS
   }
   const timedOut=/Time limit/i.test(result.Status);
   if(result.Status!=='Optimal'&&!timedOut)return fail('runtimeError','求解結果を受け取れませんでした（'+result.Status+'）。');
-  let solution=decode(cfg,model,result);
+  let solution=quick??decode(cfg,model,result);
+  // If the preference pass found nothing, use the remaining safety margin
+  // for a validated ordinary roster. Never replace a feasible solver result.
+  if(!diagnostic&&!extended&&option===0&&timedOut&&solution.issues.length&&deadline-performance.now()>150){
+   solution=ordinaryCoverage(cfg,model,Math.min(deadline-100,performance.now()+100))??solution;
+  }
   const secondsLeft=Math.min(2500,deadline-performance.now()-900)/1000;
   if(!solution.issues.length && weights.length && result.Status==='Optimal' && Number.isFinite(result.ObjectiveValue) && secondsLeft>0.05){
    const tieBreak={minimum:result.ObjectiveValue,weights};
